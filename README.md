@@ -1,17 +1,26 @@
-# TwinTunnel
+<p align="center">
+  <img src=".github/assets/twintunnel-hero.svg" width="100%" alt="TwinTunnel">
+</p>
 
-<div align="center">
-  <img src=".github/assets/twintunnel-hero.svg" width="100%" alt="TwinTunnel, with two offset tunnel openings">
+<p align="center">
+  <a href="https://github.com/Yannam-Builds/TwinTunnel/releases/tag/v0.1.0"><img src="https://img.shields.io/badge/download-v0.1.0-f2f4f6?style=for-the-badge" alt="Download TwinTunnel v0.1.0"></a>
+</p>
 
-[![Download TwinTunnel](https://img.shields.io/badge/download-v0.1.0-f2f4f6?style=for-the-badge)](https://github.com/Yannam-Builds/TwinTunnel/releases/tag/v0.1.0)
+<p align="center">
+  <a href="https://github.com/Yannam-Builds/TwinTunnel/actions/workflows/ci.yml"><img src="https://github.com/Yannam-Builds/TwinTunnel/actions/workflows/ci.yml/badge.svg?branch=main" alt="Desktop CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3C8D72" alt="MIT license"></a>
+  <a href="#download-and-install"><img src="https://img.shields.io/badge/Windows-x64-4d8edb" alt="Windows x64"></a>
+  <a href="#download-and-install"><img src="https://img.shields.io/badge/Linux-x64%20preview-6c647a" alt="Linux x64 preview"></a>
+</p>
 
-[![Desktop CI](https://github.com/Yannam-Builds/TwinTunnel/actions/workflows/ci.yml/badge.svg)](https://github.com/Yannam-Builds/TwinTunnel/actions/workflows/ci.yml)
-[![MIT license](https://img.shields.io/badge/license-MIT-3C8D72)](LICENSE)
-[![Windows x64](https://img.shields.io/badge/Windows-x64-4d8edb)](#download-and-install)
-[![Linux x64](https://img.shields.io/badge/Linux-x64%20preview-6c647a)](#download-and-install)
-
-[Download](#download-and-install) · [Browser extension](#browser-extension) · [Screenshot](#screenshot) · [Features](#features) · [Build](#build)
-</div>
+<p align="center">
+  <a href="#download-and-install">Install</a> ·
+  <a href="#browser-extension">Browser extension</a> ·
+  <a href="#screenshot">Screenshot</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#build">Build</a> ·
+  <a href="#credits">Credits</a>
+</p>
 
 TwinTunnel lets your desktop use Ethernet and USB tethering together while keeping each connection inside its own WireGuard tunnel. It splits new connections across the available networks and can download different parts of a file at the same time.
 
@@ -69,6 +78,12 @@ python3 extension/build.py
 For release packages, use `python scripts/package-release.py windows target/release/twintunnel.exe release-assets` on Windows with NSIS on PATH, or `python3 scripts/package-release.py linux target/release/twintunnel release-assets` on Ubuntu. Run the extension build before packaging Windows.
 
 The extension outputs are in `extension/dist/`. Run `cargo test --locked -p ttcore --lib` for core unit tests. WireGuard integration tests use the Go test rig in `rig/fakevpn` and the `WG_TEST_CONF`, `WG_TEST_CONF0` and `WG_TEST_CONF1` environment variables. Generate local test profiles by running the rig. Keep the generated profiles outside Git.
+
+## Credits
+
+- Torrent queues, file priorities, and peer and tracker views were inspired by [qBittorrent](https://www.qbittorrent.org/).
+- Per-connection balancing and whole-PC routing were inspired by [net-merge](https://github.com/net-merge/net-merge).
+- Parallel downloads across adapters and browser download handoff were inspired by [Plexo](https://github.com/anmolkapil/plexo).
 
 ## License
 
