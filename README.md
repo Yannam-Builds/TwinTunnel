@@ -16,7 +16,7 @@
 <p align="center">
   <a href="#download-and-install">Install</a> ·
   <a href="#browser-extension">Browser extension</a> ·
-  <a href="#screenshot">Screenshot</a> ·
+  <a href="#screenshots">Screenshots</a> ·
   <a href="#features">Features</a> ·
   <a href="#build">Build</a> ·
   <a href="#credits">Credits</a>
@@ -44,9 +44,11 @@ Windows may ask for administrator rights on first launch to configure its schedu
 
 Start TwinTunnel before sending a download. The extension sends supported download links to a local bridge on `127.0.0.1`. For authenticated downloads it can send matching cookies and the request referrer to the desktop app. The app keeps that request context in memory, so a resumed download after restart may need to be sent from the browser again. The release zips are for local installation.
 
-## Screenshot
+## Screenshots
 
-![TwinTunnel Overview on first launch, with the network setup checklist and speed panel](.github/assets/twintunnel-overview.webp)
+![TwinTunnel Overview showing download traffic on two active networks](.github/assets/screenshots/overview.png)
+
+[Networks](.github/assets/screenshots/networks.png) · [Downloads](.github/assets/screenshots/downloads.png) · [Whole PC](.github/assets/screenshots/whole-pc.png) · [Other apps](.github/assets/screenshots/other-apps.png) · [Settings](.github/assets/screenshots/settings.png)
 
 ## Features
 

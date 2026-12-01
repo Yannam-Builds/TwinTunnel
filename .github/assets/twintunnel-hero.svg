@@ -1,8 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-labelledby="title desc">
   <title id="title">TwinTunnel</title>
   <desc id="desc">Two offset white tunnel openings beside the TwinTunnel wordmark on charcoal.</desc>
+  <style>
+    @media (prefers-reduced-motion: no-preference) {
+      #lockup { animation: settle 650ms cubic-bezier(0.23, 1, 0.32, 1); }
+    }
+    @keyframes settle {
+      from { opacity: 0.7; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+  </style>
   <rect x="1" y="1" width="1198" height="318" rx="25" fill="#101012" stroke="#2b2b30" stroke-width="2"/>
-  <g fill="#f2f4f6">
+  <g id="lockup" fill="#f2f4f6">
     <g transform="translate(171.994 80.950) scale(0.31) translate(-303 -372)">
       <path d="M303 454 384 372H785V513H686V471H410V772H303Z"/>
       <path d="M462 612 539 534H887L951 598V882H842V635H567V882H462Z"/>
