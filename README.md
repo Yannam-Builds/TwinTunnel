@@ -10,7 +10,7 @@
 [![Windows x64](https://img.shields.io/badge/Windows-x64-4d8edb)](#download-and-install)
 [![Linux x64](https://img.shields.io/badge/Linux-x64%20preview-6c647a)](#download-and-install)
 
-[Download](#download-and-install) · [Browser extension](#browser-extension) · [Features](#features) · [Build](#build)
+[Download](#download-and-install) · [Browser extension](#browser-extension) · [Screenshot](#screenshot) · [Features](#features) · [Build](#build)
 </div>
 
 TwinTunnel lets your desktop use Ethernet and USB tethering together while keeping each connection inside its own WireGuard tunnel. It splits new connections across the available networks and can download different parts of a file at the same time.
@@ -34,6 +34,10 @@ Windows may ask for administrator rights on first launch to configure its schedu
 - **Firefox.** Extract the Firefox ZIP, open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on**, and select `manifest.json`. Firefox removes temporary add-ons when it restarts.
 
 Start TwinTunnel before sending a download. The extension sends supported download links to a local bridge on `127.0.0.1`. For authenticated downloads it can send matching cookies and the request referrer to the desktop app. The app keeps that request context in memory, so a resumed download after restart may need to be sent from the browser again. The release zips are for local installation.
+
+## Screenshot
+
+![TwinTunnel Overview on first launch, with the network setup checklist and speed panel](.github/assets/twintunnel-overview.webp)
 
 ## Features
 
