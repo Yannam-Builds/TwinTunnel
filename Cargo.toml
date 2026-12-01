@@ -1,0 +1,13 @@
+[workspace]
+members = ["core", "app/src-tauri"]
+resolver = "2"
+
+[patch.crates-io]
+librqbit = { path = "vendor/librqbit" }
+librqbit-tracker-comms = { path = "vendor/librqbit-tracker-comms" }
+ipstack = { path = "vendor/ipstack" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true

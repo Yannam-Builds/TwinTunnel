@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>TwinTunnel</title>
+    <link rel="stylesheet" href="ui.css" />
+    <style>
+      body { width: 330px; }
+      #site-host { font: 500 12.5px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <img src="icons/icon-32.png" alt="" />
+      <strong>TwinTunnel</strong>
+      <div class="status" role="status" title="Whether the TwinTunnel app is running on this PC">
+        <span class="dot" id="dot"></span><span id="state">…</span>
+      </div>
+    </header>
+
+    <div class="notice" id="access" hidden>
+      <span>TwinTunnel needs access to websites to send your sign-in with each download.</span>
+      <button type="button" class="primary" id="grant" title="Your browser asks you to confirm. The sign-in only goes to the app on this PC.">Allow access</button>
+    </div>
+
+    <div class="notice" id="closed" hidden>
+      <span class="title">TwinTunnel isn’t open</span>
+      <span class="muted">Downloads stay in the browser until it is.</span>
+      <button type="button" id="open-app" title="Starts the TwinTunnel app. Your browser may ask once whether to allow it.">Open TwinTunnel</button>
+    </div>
+
+    <label class="row" for="capture" title="On: downloads from this browser go to TwinTunnel and use all your networks. Off: the browser keeps them.">
+      <span class="grow">
+        <span class="title">Capture downloads</span>
+        <span class="muted" id="capture-hint"></span>
+      </span>
+      <input type="checkbox" role="switch" class="switch" id="capture" />
+    </label>
+
+    <label class="row" for="site" id="site-row" hidden title="Turn off to let this website's downloads stay in the browser.">
+      <span class="grow">
+        <span id="site-host"></span>
+        <span class="muted" id="site-hint"></span>
+      </span>
+      <input type="checkbox" role="switch" class="switch" id="site" />
+    </label>
+
+    <footer>
+      <span>Right-click a link › Download with TwinTunnel</span>
+      <button type="button" class="ghost" id="options" title="Excluded sites and the small-file limit">Options</button>
+    </footer>
+    <script src="common.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>

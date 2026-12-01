@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>TwinTunnel options</title>
+    <link rel="stylesheet" href="ui.css" />
+    <style>
+      main { max-width: 520px; margin: 0 auto; padding: 24px 16px 48px; }
+      h1 { font-size: 18px; margin: 0 0 4px; }
+      section { margin-top: 20px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+      section > .row:last-child { border-bottom: 0; }
+      .pad { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+      ul { list-style: none; margin: 0; padding: 0; }
+      li { display: flex; align-items: center; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--line); font-family: var(--mono); font-size: 12px; }
+      form { display: flex; gap: 8px; }
+      form input { flex: 1; }
+      #min { width: 80px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>TwinTunnel options</h1>
+      <span class="muted">Saved as you change them.</span>
+
+      <section>
+        <label class="row" for="capture" title="Master switch. The toolbar icon greys out while it is off.">
+          <span class="grow"><span class="title">Capture downloads</span><span class="muted">Send browser downloads to TwinTunnel</span></span>
+          <input type="checkbox" role="switch" class="switch" id="capture" />
+        </label>
+        <label class="row" for="skip" title="Tiny files aren't worth the hand-off. They stay in the browser.">
+          <span class="grow"><span class="title">Skip small files</span><span class="muted">Leave downloads under this size to the browser</span></span>
+          <input type="number" id="min" min="1" max="10000" title="Size in megabytes" /><span class="muted">MB</span>
+          <input type="checkbox" role="switch" class="switch" id="skip" />
+        </label>
+      </section>
+
+      <section class="pad">
+        <div><span class="title">Sites to leave alone</span><span class="muted">Downloads from these sites (and their subdomains) stay in the browser.</span></div>
+        <form id="add">
+          <input type="text" id="site" placeholder="example.com" aria-label="Site" title="Type a site or paste a link, then press Add" />
+          <button type="submit" class="primary" title="Add this site to the list">Add</button>
+        </form>
+        <ul id="sites"></ul>
+      </section>
+    </main>
+    <script src="common.js"></script>
+    <script src="options.js"></script>
+  </body>
+</html>
