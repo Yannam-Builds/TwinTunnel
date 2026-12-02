@@ -1,6 +1,6 @@
 [package]
 name = "twintunnel"
-version = "1.2.0"
+version = "0.1.1"
 description = "TwinTunnel: merge your networks, each through its own VPN tunnel"
 edition = "2021"
 license = "MIT"

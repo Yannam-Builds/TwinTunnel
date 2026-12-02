@@ -4,7 +4,7 @@ Unicode true
 !include "LogicLib.nsh"
 
 !define APP "TwinTunnel"
-!define VERSION "1.2.0"
+!define VERSION "0.1.1"
 !define EXE "twintunnel.exe"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP}"
 
