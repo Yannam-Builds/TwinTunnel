@@ -31,7 +31,7 @@ Get the current builds from [TwinTunnel v0.1.1](https://github.com/Yannam-Builds
 | Download | What to use it for |
 | --- | --- |
 | Windows x64 0.1.1 | Per-user installer with Wintun and the browser extensions. Requires Microsoft Edge WebView2. |
-| Android 1.1.0 preview | Signed APK for arm64 phones on Android 10 or later. Uses Wi-Fi and mobile data, with an in-app browser and optional Whole phone mode. |
+| Android 0.1.1 preview | Signed APK for arm64 phones on Android 10 or later. Uses Wi-Fi and mobile data, with an in-app browser and optional Whole phone mode. |
 | Browser extension 1.0.0 | Separate ZIPs for Chromium and Firefox. Run TwinTunnel on the same PC. |
 
 Windows builds are unsigned. The older Linux preview packages are available from the [v0.1.0 release](https://github.com/Yannam-Builds/TwinTunnel/releases/tag/v0.1.0).
@@ -49,7 +49,7 @@ Start TwinTunnel before sending a download. The extension sends supported downlo
 
 [Networks](.github/assets/screenshots/networks.png) · [Downloads](.github/assets/screenshots/downloads.png) · [Whole PC](.github/assets/screenshots/whole-pc.png) · [Other apps](.github/assets/screenshots/other-apps.png) · [Settings](.github/assets/screenshots/settings.png)
 
-### Android 1.1.0
+### Android screenshots
 
 | Overview | Networks | Downloads | Whole phone | Settings |
 | :---: | :---: | :---: | :---: | :---: |
