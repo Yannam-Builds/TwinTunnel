@@ -130,6 +130,7 @@ pub fn is_default() -> bool {
     magnet && file
 }
 
+#[cfg(windows)]
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
 /// Starting with Windows without administrator rights: a per-user Run entry that opens the tray.

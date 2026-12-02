@@ -612,8 +612,6 @@ dependencies = [
 [[package]]
 name = "boringtun"
 version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15dd6a8a89cbe8997f37ca0cf035e6ea4d64cd2ecea4aed83ffb9f99f7126939"
 dependencies = [
  "aead",
  "base64 0.22.1",
@@ -3173,6 +3171,7 @@ dependencies = [
  "urlencoding",
  "uuid",
  "walkdir",
+ "webpki-root-certs",
  "windows",
 ]
 
@@ -6436,6 +6435,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ttjni"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "jni 0.21.1",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "ttcore",
+]
+
+[[package]]
 name = "tun"
 version = "0.8.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6498,7 +6510,7 @@ dependencies = [
 
 [[package]]
 name = "twintunnel"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "serde_json",

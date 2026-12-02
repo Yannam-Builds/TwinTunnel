@@ -57,6 +57,8 @@ pub struct Link {
     pub rx_rate: AtomicU64,
     pub tx_rate: AtomicU64,
     pub probed_at: RwLock<Option<Instant>>,
+    /// Bytes received when the link was last confirmed working (by a probe or by real traffic).
+    pub probed_rx: AtomicU64,
 }
 
 impl Link {
@@ -76,6 +78,7 @@ impl Link {
             rx_rate: AtomicU64::new(0),
             tx_rate: AtomicU64::new(0),
             probed_at: RwLock::new(None),
+            probed_rx: AtomicU64::new(0),
         })
     }
 
@@ -153,6 +156,18 @@ impl Link {
 
     /// End-to-end check: can a connection get out over this link?
     pub async fn probe(&self) -> bool {
+        // Through a tunnel: a DNS question (UDP, no cache). It ends with the answer arriving, unlike
+        // a TCP connection, whose closing ACK gets no reply and makes WireGuard re-handshake 15 s
+        // later on servers that don't send keepalives back (Cloudflare's).
+        let tunnel = self.tunnel.read().unwrap().clone();
+        if let Some(t) = tunnel {
+            for name in ["cloudflare.com", "google.com"] {
+                if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_secs(4), t.resolve(name, false)).await {
+                    return true;
+                }
+            }
+            // no answer to DNS (some VPNs block outside resolvers): fall back to a TCP connection
+        }
         for target in [("1.1.1.1", 443), ("8.8.8.8", 443)] {
             if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_secs(4), self.dial(target.0, target.1)).await {
                 return true;

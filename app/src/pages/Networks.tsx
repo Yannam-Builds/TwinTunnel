@@ -7,6 +7,7 @@ import { Button, Card, Switch } from '../components/ui'
 import { PageHeader } from '../components/PageHeader'
 import { NetworkCard } from '../components/NetworkCard'
 import { AddNetworkDialog } from '../components/AddNetworkDialog'
+import { SpeedTestCard } from '../components/SpeedTest'
 
 export function Networks() {
   const { s } = useStore()
@@ -24,6 +25,8 @@ export function Networks() {
           <Plus className="size-4" /> Add network
         </Button>
       </PageHeader>
+
+      {s.links.length > 0 && <SpeedTestCard links={s.links} />}
 
       {anyVpn && anyDirect && (
         <Card className="mb-5 flex items-center gap-4 px-5 py-4">

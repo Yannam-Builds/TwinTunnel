@@ -1,6 +1,6 @@
 TwinTunnel is built on these projects. Each keeps its own license.
 
-boringtun (Cloudflare): WireGuard protocol. BSD-3-Clause.
+boringtun (Cloudflare): WireGuard protocol. BSD-3-Clause. Modified, see vendor/boringtun/PATCHED.md.
 smoltcp: TCP/IP stack inside the tunnels. 0BSD.
 librqbit (Igor Katson): BitTorrent. Apache-2.0. Modified, see below.
 librqbit-tracker-comms: part of librqbit. Apache-2.0. Modified, see below.

@@ -86,6 +86,40 @@ fn hex20(h: &str) -> Option<[u8; 20]> {
     b.try_into().ok()
 }
 
+fn new_peer_id() -> [u8; 20] {
+    let mut peer_id = *b"-TT0100-000000000000";
+    for b in peer_id[8..].iter_mut() {
+        *b = b"0123456789abcdef"[rand::random::<u8>() as usize % 16];
+    }
+    peer_id
+}
+
+/// Asks every udp tracker at once (each through the network the balancer picks) for peers.
+async fn udp_peers(engine: &Arc<Engine>, trackers: &[url::Url], info_hash: [u8; 20]) -> Vec<std::net::SocketAddr> {
+    let a = Announce { info_hash, peer_id: new_peer_id(), downloaded: 0, left: 1, uploaded: 0 };
+    let asks = trackers.iter().filter(|t| t.scheme() == "udp").map(|t| {
+        let (engine, a) = (engine.clone(), &a);
+        async move {
+            let link = engine.pick(&[])?;
+            match tokio::time::timeout(Duration::from_secs(12), udp_tracker::announce(&link, t, a)).await {
+                Ok(Ok((peers, _))) => Some(peers),
+                Ok(Err(e)) => {
+                    tracing::info!("udp tracker {t} via {}: {e:#}", link.name());
+                    None
+                }
+                Err(_) => {
+                    tracing::info!("udp tracker {t} via {}: no answer in 12 s", link.name());
+                    None
+                }
+            }
+        }
+    });
+    let mut out: Vec<std::net::SocketAddr> = futures_util::future::join_all(asks).await.into_iter().flatten().flatten().collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// udp:// trackers named by a magnet link or a .torrent file.
 fn udp_trackers(source: &str) -> Vec<url::Url> {
     let mut out = vec![];
@@ -156,8 +190,20 @@ impl Torrents {
         } else {
             AddTorrent::from_bytes(std::fs::read(source).context("could not read the .torrent file")?)
         };
+        // UDP trackers are skipped inside librqbit (they would leave outside the tunnels) and DHT is
+        // off, so a magnet whose trackers are all udp:// would find no peer to get its file list
+        // from. Ask those trackers through the tunnels first and hand librqbit the peers.
+        let initial_peers = match librqbit::Magnet::parse(source).ok().and_then(|m| m.as_id20()) {
+            Some(h) if source.starts_with("magnet:") => {
+                let peers = udp_peers(&self.engine, &udp_trackers(source), h.0).await;
+                tracing::info!("magnet: {} peer(s) from udp trackers before fetching the file list", peers.len());
+                (!peers.is_empty()).then_some(peers)
+            }
+            _ => None,
+        };
         let opts = AddTorrentOptions {
             paused: true,
+            initial_peers,
             // multi-file torrents get their own folder, like other torrent apps
             output_root: Some(dir.to_string_lossy().into()),
             // nothing picked yet: no file gets its full size reserved on disk before the user
@@ -560,10 +606,7 @@ async fn announce_loop(engine: Arc<Engine>, handle: Arc<librqbit::ManagedTorrent
         return;
     }
     let info_hash = handle.info_hash().0;
-    let mut peer_id = *b"-TT0100-000000000000";
-    for b in peer_id[8..].iter_mut() {
-        *b = b"0123456789abcdef"[rand::random::<u8>() as usize % 16];
-    }
+    let peer_id = new_peer_id();
     loop {
         // Peers can only be handed over once librqbit has the torrent running (it checks the
         // files first), so wait for that rather than announcing into the void.

@@ -4,7 +4,7 @@ use crate::pin::Pin;
 use serde::Serialize;
 use std::net::Ipv4Addr;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Ethernet,
@@ -34,6 +34,7 @@ impl Adapter {
 
 /// Virtual adapters (VPN clients, VMs, our own whole-PC adapter) are skipped: merging over them
 /// would send traffic into another tunnel, not out a real network.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 fn is_virtual(name: &str, description: &str) -> bool {
     let s = format!("{name} {description}").to_ascii_lowercase();
     [
@@ -45,6 +46,7 @@ fn is_virtual(name: &str, description: &str) -> bool {
     .any(|k| s.contains(k))
 }
 
+#[cfg_attr(target_os = "android", allow(dead_code))]
 fn classify(name: &str, description: &str, wifi: bool) -> Kind {
     let s = format!("{name} {description}").to_ascii_lowercase();
     if ["rndis", "remote ndis", "android", "iphone", "apple mobile", "usb ethernet", "tether", "mobile broadband"]
@@ -143,7 +145,49 @@ pub fn list() -> Vec<Adapter> {
     out
 }
 
-#[cfg(not(windows))]
+/// Android: the networks the app's Kotlin side keeps open (Wi-Fi, mobile data, USB Ethernet),
+/// with the OS handle each socket is tied to. Replaced as a whole whenever one comes or goes.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct PlatformNetwork {
+    pub name: String,
+    pub kind: Kind,
+    pub handle: u64,
+    pub ipv4: Option<Ipv4Addr>,
+    #[serde(default)]
+    pub iface: String,
+}
+
+static PLATFORM: std::sync::RwLock<Vec<PlatformNetwork>> = std::sync::RwLock::new(Vec::new());
+
+pub fn set_platform_networks(nets: Vec<PlatformNetwork>) {
+    *PLATFORM.write().unwrap() = nets;
+}
+
+pub fn handle_of(name: &str) -> Option<u64> {
+    PLATFORM.read().unwrap().iter().find(|n| n.name.eq_ignore_ascii_case(name)).map(|n| n.handle)
+}
+
+#[cfg(target_os = "android")]
+pub fn list() -> Vec<Adapter> {
+    PLATFORM
+        .read()
+        .unwrap()
+        .iter()
+        .map(|n| Adapter {
+            name: n.name.clone(),
+            description: n.iface.clone(),
+            // Android hands out a new handle each time a network reconnects, often with the same
+            // address (mobile data's 192.0.0.2 never changes). Deriving the index from the handle
+            // makes the engine see the change and rebuild the tunnel on the new network.
+            index: (n.handle ^ (n.handle >> 32)) as u32,
+            ipv4: n.ipv4.unwrap_or(Ipv4Addr::UNSPECIFIED),
+            kind: n.kind,
+            gateway: true,
+        })
+        .collect()
+}
+
+#[cfg(all(not(windows), not(target_os = "android")))]
 pub fn list() -> Vec<Adapter> {
     let gateways: Vec<String> = std::fs::read_to_string("/proc/net/route")
         .unwrap_or_default()

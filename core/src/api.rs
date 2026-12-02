@@ -21,6 +21,8 @@ pub struct App {
     system: Mutex<Option<SystemWide>>,
     system_error: std::sync::Mutex<Option<String>>,
     bridge: std::sync::Mutex<Option<Arc<crate::bridge::Bridge>>>,
+    pinned: tokio::sync::Mutex<std::collections::HashMap<String, String>>,
+    speedtest: Arc<crate::speedtest::SpeedTest>,
 }
 
 /// Returned by `system_wide` when admin rights are needed: the app then restarts itself elevated.
@@ -38,7 +40,7 @@ impl App {
     pub async fn start(dir: &Path) -> Result<Arc<App>> {
         let engine = Engine::start(dir).await?;
         let downloads = Downloads::start(engine.clone()).await?;
-        Ok(Arc::new(App { engine, downloads, system: Mutex::new(None), system_error: Default::default(), bridge: Default::default() }))
+        Ok(Arc::new(App { engine, downloads, system: Mutex::new(None), system_error: Default::default(), bridge: Default::default(), pinned: Default::default(), speedtest: Default::default() }))
     }
 
     /// Opens the door for the browser extension. `on_open` gets magnet links to show in the picker.
@@ -54,6 +56,42 @@ impl App {
                 *self.system_error.lock().unwrap() = Some(format!("{e:#}"));
             }
         }
+    }
+
+    /// Android: whole-phone mode over the VPN service's virtual adapter.
+    pub async fn start_vpn(&self, fd: i32) -> Result<()> {
+        let mut sys = self.system.lock().await;
+        if let Some(old) = sys.take() {
+            old.stop();
+        }
+        #[cfg(unix)]
+        {
+            *sys = Some(SystemWide::start_fd(&self.engine.settings().listen, fd)?);
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = fd;
+            bail!("a VPN descriptor only exists on Android");
+        }
+        self.engine.set_system_wide_pref(true)?;
+        *self.system_error.lock().unwrap() = None;
+        self.engine.emit("info", "Whole-phone mode is on: every app now uses your networks and their tunnels");
+        Ok(())
+    }
+
+    pub async fn stop_vpn(&self, remember_off: bool) {
+        if let Some(sw) = self.system.lock().await.take() {
+            sw.stop();
+            self.engine.emit("info", "Whole-phone mode is off");
+        }
+        if remember_off {
+            let _ = self.engine.set_system_wide_pref(false);
+        }
+    }
+
+    /// Saves everything without stopping anything (Android may kill the process at any moment).
+    pub async fn shutdown_soft(&self) {
+        self.downloads.save();
     }
 
     pub async fn shutdown(&self) {
@@ -131,7 +169,9 @@ impl App {
 
             "add_download" => {
                 let paused = opt(&args, "paused").unwrap_or(false);
-                let id = self.downloads.add(&arg::<String>(&args, "source")?, opt(&args, "networks").unwrap_or_default(), opt(&args, "dir"), paused).await?;
+                // cookies, referrer and user agent of the browser page the download came from
+                let extra = opt::<crate::download::Extra>(&args, "browser").and_then(crate::download::Extra::checked);
+                let id = self.downloads.add_with(&arg::<String>(&args, "source")?, opt(&args, "networks").unwrap_or_default(), opt(&args, "dir"), paused, extra).await?;
                 Ok(json!({ "id": id }))
             }
             "add_torrent_file" => {
@@ -212,6 +252,25 @@ impl App {
                 // from here until the restart, nothing writes the old state over the imported one
                 e.frozen.store(true, std::sync::atomic::Ordering::SeqCst);
                 Ok(json!({ "previous": saved, "restart": true }))
+            }
+            "speedtest_start" => {
+                self.speedtest.start(e.clone(), opt(&args, "id"))?;
+                ok()
+            }
+            "speedtest_status" => Ok(json!(self.speedtest.status())),
+            "pinned_proxy" => {
+                // "127.0.0.1:<port>" whose every connection goes through network `id`
+                let id: String = arg(&args, "id")?;
+                e.link(&id).ok_or_else(|| anyhow!("no such network"))?;
+                let mut map = self.pinned.lock().await;
+                if let Some(addr) = map.get(&id) {
+                    return Ok(json!({ "listen": addr }));
+                }
+                let l = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+                let addr = l.local_addr()?.to_string();
+                tokio::spawn(crate::socks::serve_pinned(l, Arc::downgrade(e), id.clone()));
+                map.insert(id, addr.clone());
+                Ok(json!({ "listen": addr }))
             }
             "bridge_status" => Ok(self.bridge.lock().unwrap().as_ref().map(|b| b.status()).unwrap_or(json!({ "port": 0, "connected": false, "lastSeen": 0 }))),
             "admin_status" => Ok(json!({

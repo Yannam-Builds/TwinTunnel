@@ -67,7 +67,26 @@ async fn read_target(c: &mut TcpStream) -> Result<(String, u16)> {
     Ok((host, c.read_u16().await?))
 }
 
-async fn handle(mut c: TcpStream, e: Arc<Engine>) -> Result<()> {
+/// A second door that sends everything through one network, for clients that can't send a SOCKS
+/// username (Android's WebView). Lives until the app quits.
+pub async fn serve_pinned(listener: TcpListener, engine: Weak<Engine>, link_id: String) {
+    loop {
+        let Ok((c, _)) = listener.accept().await else { continue };
+        let Some(e) = engine.upgrade() else { return };
+        let id = link_id.clone();
+        tokio::spawn(async move {
+            if let Err(err) = handle_as(c, e, Some(id)).await {
+                tracing::debug!("socks (pinned): {err:#}");
+            }
+        });
+    }
+}
+
+async fn handle(c: TcpStream, e: Arc<Engine>) -> Result<()> {
+    handle_as(c, e, None).await
+}
+
+async fn handle_as(mut c: TcpStream, e: Arc<Engine>, pin_to: Option<String>) -> Result<()> {
     c.set_nodelay(true).ok();
     let setup = async {
         if c.read_u8().await? != 5 {
@@ -77,7 +96,14 @@ async fn handle(mut c: TcpStream, e: Arc<Engine>) -> Result<()> {
         let mut methods = vec![0u8; n];
         c.read_exact(&mut methods).await?;
         let mut pinned: Option<Arc<Link>> = None;
-        if methods.contains(&2) {
+        if let Some(id) = &pin_to {
+            pinned = Some(e.link(id).ok_or_else(|| anyhow!("that network was removed"))?);
+            if !methods.contains(&0) {
+                c.write_all(&[5, 0xff]).await?;
+                bail!("no acceptable auth method");
+            }
+            c.write_all(&[5, 0]).await?;
+        } else if methods.contains(&2) {
             c.write_all(&[5, 2]).await?;
             // RFC 1929: ver, ulen, user, plen, pass
             c.read_u8().await?;

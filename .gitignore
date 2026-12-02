@@ -19,3 +19,9 @@
 .env
 /HANDOFF.md
 /app/src-tauri/gen/schemas/
+
+/android/local.properties
+/android/keystore.properties
+**/*.jks
+**/*.keystore
+/target-android/

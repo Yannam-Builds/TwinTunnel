@@ -735,6 +735,13 @@ impl Session {
                     b
                 };
 
+                // TwinTunnel patch (see PATCHED.md): Android has no platform verifier set up.
+                #[cfg(target_os = "android")]
+                let builder = builder.tls_certs_only(
+                    webpki_root_certs::TLS_SERVER_ROOT_CERTS
+                        .iter()
+                        .filter_map(|c| reqwest::Certificate::from_der(c.as_ref()).ok()),
+                );
                 builder
                     .user_agent(&client_name_and_version)
                     .build()

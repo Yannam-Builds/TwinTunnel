@@ -1,6 +1,7 @@
 //! Sockets that can only leave through one network adapter.
 //!
 //! Windows: IP_UNICAST_IF (the same option net-merge and Plexo use). Linux: SO_BINDTODEVICE.
+//! Android: android_setsocknetwork with the network handle the app's Kotlin side reports.
 //! A pinned socket ignores the routing table's default route, which is what keeps a tunnel on
 //! its own adapter and stops it from looping into the whole-PC virtual adapter.
 
@@ -46,7 +47,24 @@ fn apply(sock: &Socket, pin: &Pin) -> Result<()> {
         .with_context(|| format!("could not pin socket to {}", pin.name))
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+/// Android: the app may not use SO_BINDTODEVICE. It asks the OS for each network (Wi-Fi, mobile
+/// data) and gets a handle for it; `android_setsocknetwork` ties a socket to that network.
+#[cfg(target_os = "android")]
+fn apply(sock: &Socket, pin: &Pin) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    #[link(name = "android")]
+    unsafe extern "C" {
+        fn android_setsocknetwork(network: u64, fd: i32) -> i32;
+    }
+    let handle = crate::adapters::handle_of(&pin.name).ok_or_else(|| anyhow::anyhow!("{} isn't connected", pin.name))?;
+    // SAFETY: a valid socket descriptor and a handle the OS gave us.
+    if unsafe { android_setsocknetwork(handle, sock.as_raw_fd()) } != 0 {
+        anyhow::bail!("could not pin socket to {}: {}", pin.name, std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
 fn apply(_sock: &Socket, _pin: &Pin) -> Result<()> {
     Ok(())
 }

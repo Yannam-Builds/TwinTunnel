@@ -12,6 +12,7 @@ pub mod engine;
 pub mod link;
 pub mod pin;
 pub mod socks;
+pub mod speedtest;
 pub mod store;
 pub mod system;
 pub mod warp;

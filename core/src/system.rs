@@ -87,6 +87,28 @@ impl SystemWide {
         Ok(sw)
     }
 
+    /// Android: the phone's VPN service made the virtual adapter and hands over its descriptor;
+    /// the routes are part of that service, so there's nothing to add or remove here.
+    #[cfg(unix)]
+    pub fn start_fd(proxy: &str, fd: i32) -> Result<SystemWide> {
+        let mut args = tun2proxy::Args::default();
+        args.proxy(socks5_impl::ProxyParameters::try_from(format!("socks5://{proxy}").as_str()).map_err(|e| anyhow!("{e}"))?)
+            .tun_fd(Some(fd))
+            .close_fd_on_drop(true)
+            .setup(false)
+            .dns(tun2proxy::ArgDns::OverTcp)
+            .dns_addr("1.1.1.1".parse().unwrap())
+            .ipv6_enabled(false);
+        let cancel = CancellationToken::new();
+        let token = cancel.clone();
+        let task = tokio::spawn(async move {
+            if let Err(e) = tun2proxy::general_run_async(args, 1500, false, token).await {
+                tracing::error!("whole-phone mode stopped: {e}");
+            }
+        });
+        Ok(SystemWide { cancel, task, routes: vec![] })
+    }
+
     #[cfg(windows)]
     fn add_routes(&mut self, prefixes: &[String]) -> Result<()> {
         // The adapter goes first for DNS and gets 1.1.1.1, so lookups also go into the tunnels.

@@ -1,6 +1,7 @@
 // Fake "VPN provider": two WireGuard peers each with own netstack, HTTP server inside + UDP echo.
 package main
-import ("bytes";"time";"crypto/rand";mrand "math/rand";"encoding/binary";"encoding/base64";"encoding/hex";"fmt";"net";"net/http";"net/netip";"os";"io"
+import (
+  "strconv";"bytes";"time";"crypto/rand";mrand "math/rand";"encoding/binary";"encoding/base64";"encoding/hex";"fmt";"net";"net/http";"net/netip";"os";"io"
  "golang.org/x/crypto/curve25519"
  "golang.zx2c4.com/wireguard/conn";"golang.zx2c4.com/wireguard/device";"golang.zx2c4.com/wireguard/tun/netstack")
 func kp()([]byte,[]byte){p:=make([]byte,32);rand.Read(p);p[0]&=248;p[31]=(p[31]&127)|64;pub,_:=curve25519.X25519(p,curve25519.Basepoint);return p,pub}
@@ -17,6 +18,9 @@ func main(){
   ln,_:=tn.ListenTCP(&net.TCPAddr{Port:80}); name:=fmt.Sprintf("tunnel%d",i)
   go http.Serve(ln,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
     if r.URL.Path=="/big"{io.CopyN(w,rand.Reader,200<<20);return}
+    // speed-test endpoints shaped like speed.cloudflare.com's
+    if r.URL.Path=="/__down"{n,_:=strconv.ParseInt(r.URL.Query().Get("bytes"),10,64);io.CopyN(w,rand.Reader,n);return}
+    if r.URL.Path=="/__up"{io.Copy(io.Discard,r.Body);return}
     if r.URL.Path=="/file.bin"{w.Header().Set("Content-Disposition",`attachment; filename="test file.bin"`);http.ServeContent(w,r,"file.bin",time.Unix(0,0),bytes.NewReader(blob));return}
     if r.URL.Path=="/norange.bin"{w.Header().Set("Content-Length","4194304");w.Write(blob[:4<<20]);return}; fmt.Fprintf(w,"hello via %s from %s",name,r.RemoteAddr)}))
   // torrent test rig: UDP tracker + forward to the host's seeder on 127.0.0.1:16881

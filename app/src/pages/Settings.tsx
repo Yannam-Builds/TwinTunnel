@@ -94,7 +94,7 @@ export function Settings() {
         <Card className="p-5 text-xs leading-relaxed text-muted">
           <div className="text-sm font-medium text-fg">About</div>
           <p className="mt-2">
-            TwinTunnel 0.1.0. Its tunnels are WireGuard (boringtun) with a TCP/IP stack in the app (smoltcp), so they need no extra adapters or admin rights. Torrents use librqbit; Whole PC mode uses Wintun via tun2proxy. Ideas from net-merge and Plexo.
+            TwinTunnel 1.2.0. Its tunnels are WireGuard (boringtun) with a TCP/IP stack in the app (smoltcp), so they need no extra adapters or admin rights. Torrents use librqbit; Whole PC mode uses Wintun via tun2proxy. Ideas from net-merge and Plexo.
           </p>
           <p className="mt-2">MIT licensed. The bundled libraries keep their own licenses (BSD-3-Clause, 0BSD, Apache-2.0, MIT; Wintun's license is in the app folder).</p>
         </Card>

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- the TwinTunnel mark (app/brand/logo-mark.svg) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="722" android:viewportHeight="722">
+  <group android:translateX="-266" android:translateY="-266">
+    <group android:pivotX="627" android:pivotY="627" android:scaleX="1.1" android:scaleY="1.1">
+      <path android:fillColor="#FFF2F4F6" android:pathData="M303 454 384 372H785V513H686V471H410V772H303Z"/>
+      <path android:fillColor="#FFF2F4F6" android:pathData="M462 612 539 534H887L951 598V882H842V635H567V882H462Z"/>
+    </group>
+  </group>
+</vector>

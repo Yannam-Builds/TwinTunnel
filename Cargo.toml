@@ -1,11 +1,12 @@
 [workspace]
-members = ["core", "app/src-tauri"]
+members = ["core", "app/src-tauri", "android/jni"]
 resolver = "2"
 
 [patch.crates-io]
 librqbit = { path = "vendor/librqbit" }
 librqbit-tracker-comms = { path = "vendor/librqbit-tracker-comms" }
 ipstack = { path = "vendor/ipstack" }
+boringtun = { path = "vendor/boringtun" }
 
 [profile.release]
 lto = "thin"

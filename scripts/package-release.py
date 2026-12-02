@@ -12,6 +12,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "installer"
 VERSION = json.loads((ROOT / "app/src-tauri/tauri.conf.json").read_text(encoding="utf-8"))["version"]
+EXTENSION_VERSION = json.loads((ROOT / "extension/manifest.base.json").read_text(encoding="utf-8"))["version"]
 
 
 def package_windows(binary, output, workspace):
@@ -22,7 +23,7 @@ def package_windows(binary, output, workspace):
         shutil.copy2(INSTALLER / name, workspace / name)
     for browser in ("chrome", "firefox"):
         shutil.copytree(ROOT / "extension/dist" / browser, workspace / "extension" / browser)
-        shutil.copy2(ROOT / "extension/dist" / f"twintunnel-extension-{browser}-{VERSION}.zip", output)
+        shutil.copy2(ROOT / "extension/dist" / f"twintunnel-extension-{browser}-{EXTENSION_VERSION}.zip", output)
 
     portable = f"TwinTunnel-{VERSION}-windows-x64-portable"
     with zipfile.ZipFile(output / f"{portable}.zip", "w", zipfile.ZIP_DEFLATED) as archive:

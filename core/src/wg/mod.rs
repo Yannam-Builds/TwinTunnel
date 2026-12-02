@@ -240,6 +240,8 @@ async fn receive_loop(inner: Arc<Inner>) {
         let mut replies = vec![];
         let mut delivered: Vec<Vec<u8>> = vec![];
         {
+            // boringtun's own log lines (handshakes, timeouts) say which tunnel they're about
+            let _span = tracing::info_span!("tunnel", name = %inner.name).entered();
             let mut tunn = inner.tunn.lock().unwrap();
             let mut first = true;
             loop {
@@ -329,7 +331,7 @@ async fn timer_loop(inner: Arc<Inner>) {
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     while !inner.closed.load(Ordering::Relaxed) {
         tick.tick().await;
-        let pkt = match inner.tunn.lock().unwrap().update_timers(&mut buf) {
+        let pkt = match tracing::info_span!("tunnel", name = %inner.name).in_scope(|| inner.tunn.lock().unwrap().update_timers(&mut buf)) {
             TunnResult::WriteToNetwork(p) => Some(p.to_vec()),
             _ => None,
         };

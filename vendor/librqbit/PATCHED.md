@@ -18,3 +18,5 @@ cross-compiling. The library code is unchanged.
 - `TorrentStateLive::{ratelimits, file_order, set_file_order, have_pieces}`: per-torrent speed limits, file priority order, piece map.
 - `AddTorrentOptions::output_root`: the default per-torrent folder (multi-file torrents get one) under a chosen root, instead of `output_folder`, which puts files loose.
 - Paused -> live: if `TorrentStateLive::new` fails the state becomes `Error` (restartable) instead of staying `None` ("bug: torrent in broken None state").
+
+- `src/session.rs` + `Cargo.toml`: on Android the HTTP(S) client uses webpki-root-certs (`tls_certs_only`), because reqwest's rustls-platform-verifier panics there unless it is initialised with a Java context.

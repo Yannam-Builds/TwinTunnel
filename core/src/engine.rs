@@ -424,13 +424,21 @@ impl Engine {
     async fn check_internet(&self, link: &Arc<Link>) {
         let due = match *link.probed_at.read().unwrap() {
             None => true,
-            Some(at) => at.elapsed() > Duration::from_secs(if link.state() == LinkState::Up { 15 } else { 4 }),
+            Some(at) => at.elapsed() > Duration::from_secs(if link.state() == LinkState::Up { UP_RECHECK_SECS } else { 4 }),
         };
         if !due {
             return;
         }
         *link.probed_at.write().unwrap() = Some(Instant::now());
+        // Data arrived through it since the last check: it works, no need to send a probe. A probe
+        // on a quiet link isn't free: its last packet gets no answer, which makes WireGuard start a
+        // new handshake 15 s later, and on mobile data each one wakes the radio.
+        let rx = link.rx.load(Ordering::Relaxed);
+        if link.state() == LinkState::Up && rx > link.probed_rx.swap(rx, Ordering::Relaxed) {
+            return;
+        }
         let ok = link.probe().await;
+        link.probed_rx.store(link.rx.load(Ordering::Relaxed), Ordering::Relaxed);
         let was = link.state();
         let now = if ok { LinkState::Up } else { LinkState::NoInternet };
         if was != now {
@@ -547,3 +555,10 @@ where
     tokio::join!(up, down);
     link.active.fetch_sub(1, Ordering::Relaxed);
 }
+
+/// How often a working link is re-checked when nothing else shows it still works. Longer on
+/// Android, where every probe on mobile data wakes the radio.
+#[cfg(target_os = "android")]
+const UP_RECHECK_SECS: u64 = 60;
+#[cfg(not(target_os = "android"))]
+const UP_RECHECK_SECS: u64 = 15;

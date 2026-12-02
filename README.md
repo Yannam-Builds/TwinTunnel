@@ -3,14 +3,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Yannam-Builds/TwinTunnel/releases/tag/v0.1.0"><img src="https://img.shields.io/badge/download-v0.1.0-f2f4f6?style=for-the-badge" alt="Download TwinTunnel v0.1.0"></a>
+  <a href="https://github.com/Yannam-Builds/TwinTunnel/releases/tag/v1.2.0"><img src="https://img.shields.io/badge/download-v1.2.0-f2f4f6?style=for-the-badge" alt="Download TwinTunnel v1.2.0"></a>
 </p>
 
 <p align="center">
   <a href="https://github.com/Yannam-Builds/TwinTunnel/actions/workflows/ci.yml"><img src="https://github.com/Yannam-Builds/TwinTunnel/actions/workflows/ci.yml/badge.svg?branch=main" alt="Desktop CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3C8D72" alt="MIT license"></a>
   <a href="#download-and-install"><img src="https://img.shields.io/badge/Windows-x64-4d8edb" alt="Windows x64"></a>
-  <a href="#download-and-install"><img src="https://img.shields.io/badge/Linux-x64%20preview-6c647a" alt="Linux x64 preview"></a>
+  <a href="#download-and-install"><img src="https://img.shields.io/badge/Android-arm64%20preview-6c647a" alt="Android arm64 preview"></a>
 </p>
 
 <p align="center">
@@ -22,20 +22,19 @@
   <a href="#credits">Credits</a>
 </p>
 
-TwinTunnel lets your desktop use Ethernet and USB tethering together while keeping each connection inside its own WireGuard tunnel. It splits new connections across the available networks and can download different parts of a file at the same time.
+TwinTunnel uses several internet connections on one device at the same time. Give each network its own WireGuard profile or Cloudflare WARP tunnel, then use those connections for downloads, torrents, or other apps. Each ordinary connection stays on one network. The download manager can fetch different parts of a file in parallel when the server supports range requests.
 
 ## Download and install
 
-Get the installer or archive from the [TwinTunnel v0.1.0 release](https://github.com/Yannam-Builds/TwinTunnel/releases/tag/v0.1.0). `SHA256SUMS.txt` lists the checksums for the release files.
+Get the current builds from [TwinTunnel v1.2.0](https://github.com/Yannam-Builds/TwinTunnel/releases/tag/v1.2.0). `SHA256SUMS.txt` covers the release downloads.
 
 | Download | What to use it for |
 | --- | --- |
-| Windows x64 setup | Per-user installer with Wintun and both browser extensions. Requires Microsoft Edge WebView2. |
-| Windows x64 portable | Extract the whole ZIP and run `twintunnel.exe`. The app uses the normal Windows settings folder. |
-| Linux x64 preview | Use the `.deb` on Ubuntu 24.04 or extract the `.tar.gz` on a compatible system with GTK 3, WebKitGTK 4.1 and Ayatana AppIndicator. |
-| Browser extension | Separate ZIPs for Chromium and Firefox. Run TwinTunnel on the same computer. |
+| Windows x64 1.2.0 | Per-user installer with Wintun and the browser extensions. Requires Microsoft Edge WebView2. |
+| Android 1.1.0 preview | Signed APK for arm64 phones on Android 10 or later. Uses Wi-Fi and mobile data, with an in-app browser and optional Whole phone mode. |
+| Browser extension 1.0.0 | Separate ZIPs for Chromium and Firefox. Run TwinTunnel on the same PC. |
 
-Windows may ask for administrator rights on first launch to configure its scheduled task. Windows builds are unsigned. The Linux packages are preview builds. Whole-PC routing needs administrator rights on Windows and root on Linux.
+Windows builds are unsigned. The older Linux preview packages are available from the [v0.1.0 release](https://github.com/Yannam-Builds/TwinTunnel/releases/tag/v0.1.0).
 
 ## Browser extension
 
@@ -50,12 +49,20 @@ Start TwinTunnel before sending a download. The extension sends supported downlo
 
 [Networks](.github/assets/screenshots/networks.png) · [Downloads](.github/assets/screenshots/downloads.png) · [Whole PC](.github/assets/screenshots/whole-pc.png) · [Other apps](.github/assets/screenshots/other-apps.png) · [Settings](.github/assets/screenshots/settings.png)
 
+### Android 1.1.0
+
+| Overview | Networks | Downloads | Whole phone | Settings |
+| :---: | :---: | :---: | :---: | :---: |
+| <a href=".github/assets/screenshots/android/01-overview.png"><img src=".github/assets/screenshots/android/01-overview.png" width="145" alt="Overview showing two connected networks and their traffic"></a> | <a href=".github/assets/screenshots/android/02-networks.png"><img src=".github/assets/screenshots/android/02-networks.png" width="145" alt="Networks with per-link speed test results"></a> | <a href=".github/assets/screenshots/android/03-downloads.png"><img src=".github/assets/screenshots/android/03-downloads.png" width="145" alt="Downloads with link entry and in-app browser"></a> | <a href=".github/assets/screenshots/android/04-whole-phone.png"><img src=".github/assets/screenshots/android/04-whole-phone.png" width="145" alt="Whole phone routing and local SOCKS5 settings"></a> | <a href=".github/assets/screenshots/android/05-settings.png"><img src=".github/assets/screenshots/android/05-settings.png" width="145" alt="Settings with phone setup, download controls, and backup"></a> |
+
 ## Features
 
 - **Networks.** Assign a WireGuard profile or create a Cloudflare WARP tunnel for each adapter. Direct connections are optional.
+- **Speed test.** On Windows and Android, open Networks to measure latency, download, and upload per link and together through the configured routes. Download and upload run for eight seconds each and use mobile data when that link is active.
 - **Downloads.** Split HTTP downloads into chunks across networks, resume interrupted downloads, and send files from the browser.
-- **Torrents.** Open magnets or `.torrent` files, pick files, prioritize downloads, and spread peers across tunnels. Trackers are queried through the configured network. Trackerless magnets may find no peers because DHT is disabled.
+- **Torrents.** Open magnets or `.torrent` files, pick files, prioritize downloads, and spread peers across tunnels. UDP-only magnets can ask their trackers for peers before loading the file list. Trackerless magnets may find no peers because DHT is disabled.
 - **Whole PC and other apps.** Route across the available networks with Whole PC mode or point individual apps at the local SOCKS5 proxy on `127.0.0.1:1080`.
+- **Android browser.** Choose all networks or a specific network in the browser route menu. Use Browse and download or share a link to TwinTunnel.
 - **Settings.** Back up or restore the desktop configuration. Backups can contain WireGuard credentials. On Windows, choose whether to start TwinTunnel at sign-in.
 
 A single connection uses one network. Several connections or chunks can use several networks. Windows can still issue DNS queries through physical adapters during Whole PC mode.
@@ -80,6 +87,19 @@ python3 extension/build.py
 For release packages, use `python scripts/package-release.py windows target/release/twintunnel.exe release-assets` on Windows with NSIS on PATH, or `python3 scripts/package-release.py linux target/release/twintunnel release-assets` on Ubuntu. Run the extension build before packaging Windows.
 
 The extension outputs are in `extension/dist/`. Run `cargo test --locked -p ttcore --lib` for core unit tests. WireGuard integration tests use the Go test rig in `rig/fakevpn` and the `WG_TEST_CONF`, `WG_TEST_CONF0` and `WG_TEST_CONF1` environment variables. Generate local test profiles by running the rig. Keep the generated profiles outside Git.
+
+### Build Android
+
+Use JDK 17 or later, Android SDK 34 and NDK 27.2.12479018. Set `ANDROID_NDK_HOME` to the NDK installation. From a shell with the matching NDK toolchain, run:
+
+```sh
+rustup target add aarch64-linux-android
+bash android/build-rust.sh
+cd android
+./gradlew assembleDebug
+```
+
+The debug APK is written to `android/app/build/outputs/apk/debug` relative to the repo root. A release build uses local signing properties and the corresponding keystore. Keep those files outside version control.
 
 ## Credits
 

@@ -387,3 +387,8 @@ features = [
     "Win32_System_IO",
     "Win32_System_Ioctl",
 ]
+
+# TwinTunnel patch: on Android reqwest's platform verifier needs a Java context we don't give it,
+# so HTTPS (trackers) uses a built-in root list there instead.
+[target.'cfg(target_os = "android")'.dependencies.webpki-root-certs]
+version = "1"
