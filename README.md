@@ -11,6 +11,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3C8D72" alt="MIT license"></a>
   <a href="#download-and-install"><img src="https://img.shields.io/badge/Windows-x64-4d8edb" alt="Windows x64"></a>
   <a href="#download-and-install"><img src="https://img.shields.io/badge/Android-arm64%20preview-6c647a" alt="Android arm64 preview"></a>
+  <a href="https://github.com/Yannam-Builds/TwinTunnel/releases"><img src="https://img.shields.io/github/downloads/Yannam-Builds/TwinTunnel/total?label=downloads&amp;color=4d8edb" alt="Total release downloads"></a>
 </p>
 
 <p align="center">
