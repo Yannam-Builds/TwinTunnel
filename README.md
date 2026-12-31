@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Yannam-Builds/TwinTunnel/releases/tag/v0.1.1"><img src="https://img.shields.io/badge/download-v0.1.1-f2f4f6?style=for-the-badge" alt="Download TwinTunnel v0.1.1"></a>
+  <a href="https://github.com/Yannam-Builds/TwinTunnel/releases/tag/v0.1.1-alpha.1"><img src="https://img.shields.io/badge/download-v0.1.1--alpha.1-f2f4f6?style=for-the-badge" alt="Download TwinTunnel v0.1.1-alpha.1"></a>
 </p>
 
 <p align="center">
@@ -27,7 +27,7 @@ TwinTunnel uses several internet connections on one device at the same time. Giv
 
 ## Download and install
 
-Get the current builds from [TwinTunnel v0.1.1](https://github.com/Yannam-Builds/TwinTunnel/releases/tag/v0.1.1). `SHA256SUMS.txt` covers the release downloads.
+Get the current builds from [TwinTunnel v0.1.1 Alpha 1](https://github.com/Yannam-Builds/TwinTunnel/releases/tag/v0.1.1-alpha.1). `SHA256SUMS.txt` covers the release downloads.
 
 | Download | What to use it for |
 | --- | --- |
