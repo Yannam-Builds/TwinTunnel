@@ -187,10 +187,12 @@ fun stateText(l: Link): String = when (l.state) {
     "up" -> if (l.vpn) "Tunnel connected${l.handshakeAgeSec?.let { ", last handshake ${it}s ago" } ?: ""}. Traffic on this network leaves with the VPN's address."
     else "Connected. Traffic on this network uses your real address."
     "no_internet" -> "Connected, but a test connection through it failed. It is used only if no other network works."
+    "capped" -> if (l.budget?.broken == true) "Its usage records couldn't be read, so its connection is blocked until you reset the counter in its settings."
+    else "Its connection used up its data limit. Nothing goes over it until ${l.budget?.let { dateShort(it.nextReset) } ?: "the reset"}, or until you raise the limit."
     else -> "Problem: ${l.detail ?: "unknown"}"
 }
 
-val STATE_LABEL = mapOf("paused" to "Paused", "no_adapter" to "Not connected", "connecting" to "Connecting", "up" to "Connected", "no_internet" to "No internet", "error" to "Problem")
+val STATE_LABEL = mapOf("paused" to "Paused", "no_adapter" to "Not connected", "connecting" to "Connecting", "up" to "Connected", "no_internet" to "No internet", "capped" to "Data limit reached", "error" to "Problem")
 
 @Composable
 fun StateDot(l: Link) {

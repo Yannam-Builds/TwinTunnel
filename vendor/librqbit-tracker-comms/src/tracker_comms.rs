@@ -156,7 +156,7 @@ impl TrackerComms {
                 "http" | "https" => Some(SupportedTracker::Http(t)),
                 "udp" => Some(SupportedTracker::Udp(t)),
                 _ => {
-                    debug!("unsupported tracker URL: {}", t);
+                    debug!(scheme = t.scheme(), "unsupported tracker scheme");
                     None
                 }
             })
@@ -166,7 +166,7 @@ impl TrackerComms {
             return None;
         }
 
-        tracing::trace!(?trackers);
+        trace!(count = trackers.len(), "trackers configured");
 
         let (tx, mut rx) = tokio::sync::mpsc::channel::<SocketAddr>(16);
 
@@ -216,7 +216,7 @@ impl TrackerComms {
         let info_hash = self.info_hash;
         match url {
             SupportedTracker::Udp(url) => {
-                let span = debug_span!(parent: None, "udp_tracker", tracker = %url, info_hash = ?info_hash);
+                let span = debug_span!(parent: None, "udp_tracker", host = url.host_str(), port = url.port(), info_hash = ?info_hash);
                 self.task_single_tracker_monitor_udp(url, client.clone())
                     .instrument(span)
                     .right_future()
@@ -225,7 +225,9 @@ impl TrackerComms {
                 let span = debug_span!(
                     parent: None,
                     "http_tracker",
-                    tracker = %url,
+                    scheme = url.scheme(),
+                    host = url.host_str(),
+                    port = url.port_or_known_default(),
                     info_hash = ?info_hash
                 );
                 self.task_single_tracker_monitor_http(url)
@@ -236,7 +238,7 @@ impl TrackerComms {
     }
 
     async fn task_single_tracker_monitor_http(&self, tracker_url: Url) -> anyhow::Result<()> {
-        trace!(url=%tracker_url, "starting monitor");
+        trace!("starting monitor");
         let mut event = Some(tracker_comms_http::TrackerRequestEvent::Started);
 
         loop {
@@ -249,7 +251,7 @@ impl TrackerComms {
                         .with_min_delay(Duration::from_secs(10))
                         .with_max_delay(Duration::from_secs(600)),
                 )
-                .notify(|err, retry_in| debug!(?retry_in, "error calling tracker: {err:#}"))
+                .notify(|_, retry_in| debug!(?retry_in, "tracker announce failed"))
                 .await
                 .context("this shouldn't fail")?;
 
@@ -290,11 +292,11 @@ impl TrackerComms {
         }
         url.set_query(Some(&queries));
 
-        let response: reqwest::Response = self.reqwest_client.get(url).send().await?;
+        let response: reqwest::Response = self.reqwest_client.get(url).send().await.map_err(reqwest::Error::without_url)?;
         if !response.status().is_success() {
             anyhow::bail!("tracker responded with {:?}", response.status());
         }
-        let bytes = response.bytes().await?;
+        let bytes = response.bytes().await.map_err(reqwest::Error::without_url)?;
         if let Ok((error, _)) =
             bencode::from_bytes_with_rest::<tracker_comms_http::TrackerError>(&bytes)
         {
@@ -304,10 +306,7 @@ impl TrackerComms {
             )
         };
         let response = bencode::from_bytes_with_rest::<tracker_comms_http::TrackerResponse>(&bytes)
-            .map_err(|e| {
-                tracing::trace!("error deserializing TrackerResponse: {e:#}");
-                e.into_kind()
-            })?
+            .map_err(|e| e.into_kind())?
             .0;
 
         for peer in response.iter_peers() {
@@ -324,7 +323,7 @@ impl TrackerComms {
         client: UdpTrackerClient,
     ) -> anyhow::Result<()> {
         if url.scheme() != "udp" {
-            bail!("expected UDP scheme in {}", url);
+            bail!("expected UDP tracker");
         }
         let (host, port) = (
             url.host().context("missing host")?,
@@ -430,7 +429,7 @@ impl TrackerComms {
                 Ok(sleep)
             }
             Err(e) => {
-                debug!(?addr, "error reading announce response: {e:#}");
+                debug!(?addr, "error reading announce response");
                 Err(e)
             }
         }

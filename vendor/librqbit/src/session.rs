@@ -43,7 +43,7 @@ use crate::{
 use anyhow::{Context, bail};
 use arc_swap::ArcSwapOption;
 use bencode::bencode_serialize_to_writer;
-use buffers::{ByteBuf, ByteBufOwned};
+use buffers::ByteBufOwned;
 use bytes::Bytes;
 use clone_to_owned::CloneToOwned;
 use dht::{Dht, DhtBuilder, DhtConfig, DhtPersistenceConfig, Id20, PersistentDht, dht_listen_addr};
@@ -82,10 +82,6 @@ struct ParsedTorrentFile {
 }
 
 fn torrent_from_bytes(bytes: Bytes) -> anyhow::Result<ParsedTorrentFile> {
-    trace!(
-        "all fields in torrent: {:#?}",
-        bencode::dyn_from_bytes::<ByteBuf>(&bytes)
-    );
     let parsed = librqbit_core::torrent_metainfo::torrent_from_bytes(&bytes)?;
     Ok(ParsedTorrentFile {
         meta: parsed.clone_to_owned(Some(&bytes)),
@@ -108,6 +104,9 @@ pub struct Session {
     // Core state and services
     pub(crate) db: RwLock<SessionDatabase>,
     next_id: AtomicUsize,
+    /// Held while a torrent gets its id and is put in the list, so two added at once can't get the
+    /// same one.
+    add_lock: tokio::sync::Mutex<()>,
     pub(crate) bitv_factory: Arc<dyn BitVFactory>,
     spawner: BlockingSpawner,
 
@@ -118,6 +117,7 @@ pub struct Session {
     dht: Option<Dht>,
     pub(crate) connector: Arc<StreamConnector>,
     reqwest_client: reqwest::Client,
+    tracker_proxy: Option<TrackerProxy>,
     udp_tracker_client: UdpTrackerClient,
     disable_trackers: bool,
     skip_udp_trackers: bool,
@@ -277,6 +277,8 @@ pub struct AddTorrentOptions {
     /// single file), but under this folder instead of the session's.
     #[serde(default)]
     pub output_root: Option<String>,
+    #[serde(default)]
+    pub folder_for_single_file: bool,
     /// Peer connection options, timeouts etc. If not set, session's defaults will be used.
     pub peer_opts: Option<PeerConnectionOptions>,
 
@@ -297,6 +299,9 @@ pub struct AddTorrentOptions {
 
     /// This is used to restore the session from serialized state.
     pub preferred_id: Option<usize>,
+
+    #[serde(skip)]
+    pub expected_info_hash: Option<Id20>,
 
     #[serde(skip)]
     pub storage_factory: Option<BoxStorageFactory>,
@@ -427,6 +432,25 @@ impl Default for DhtSessionConfig {
     }
 }
 
+type TrackerProxy = Arc<dyn Fn(Id20) -> anyhow::Result<String> + Send + Sync>;
+
+fn tracker_http_client(
+    builder: reqwest::ClientBuilder,
+    user_agent: &str,
+) -> anyhow::Result<reqwest::Client> {
+    // TwinTunnel patch: Android has no platform verifier set up.
+    #[cfg(target_os = "android")]
+    let builder = builder.tls_certs_only(
+        webpki_root_certs::TLS_SERVER_ROOT_CERTS
+            .iter()
+            .filter_map(|c| reqwest::Certificate::from_der(c.as_ref()).ok()),
+    );
+    builder
+        .user_agent(user_agent)
+        .build()
+        .context("error building HTTP(S) client")
+}
+
 pub struct SessionOptions {
     /// DHT configuration. Set to None to disable DHT entirely.
     /// Defaults to DHT enabled with persistence.
@@ -443,6 +467,10 @@ pub struct SessionOptions {
     /// UDP announces would otherwise leave outside it; the app announces to them itself.
     pub skip_udp_trackers: bool,
 
+    /// TwinTunnel patch: SOCKS5h URL for HTTP trackers of this torrent. An error suppresses
+    /// HTTP announces for the stream, including during magnet metadata discovery.
+    pub tracker_proxy: Option<TrackerProxy>,
+
     /// Enable fastresume, to restore state quickly after restart.
     pub fastresume: bool,
 
@@ -450,6 +478,8 @@ pub struct SessionOptions {
     /// all remembered torrents will continue where they left off.
     pub persistence: Option<SessionPersistenceConfig>,
 
+    /// When set, restore only these torrents, in their saved folders and paused.
+    pub restore_torrents: Option<std::collections::HashMap<Id20, (Vec<PathBuf>, Option<Vec<usize>>)>>,
     /// The peer ID to use. If not specified, a random one will be generated.
     pub peer_id: Option<Id20>,
 
@@ -504,8 +534,10 @@ impl Default for SessionOptions {
             bind_device_name: None,
             disable_trackers: false,
             skip_udp_trackers: false,
+            tracker_proxy: None,
             fastresume: false,
             persistence: None,
+            restore_torrents: None,
             peer_id: None,
             listen: None,
             connect: None,
@@ -735,21 +767,12 @@ impl Session {
                     b
                 };
 
-                // TwinTunnel patch (see PATCHED.md): Android has no platform verifier set up.
-                #[cfg(target_os = "android")]
-                let builder = builder.tls_certs_only(
-                    webpki_root_certs::TLS_SERVER_ROOT_CERTS
-                        .iter()
-                        .filter_map(|c| reqwest::Certificate::from_der(c.as_ref()).ok()),
-                );
-                builder
-                    .user_agent(&client_name_and_version)
-                    .build()
-                    .context("error building HTTP(S) client")?
+                tracker_http_client(builder, &client_name_and_version)?
             };
 
             let stream_connector = Arc::new(
                 StreamConnector::new(StreamConnectorArgs {
+                    connector: opts.connect.as_ref().and_then(|c| c.connector.clone()),
                     enable_tcp: opts.connect.as_ref().map(|c| c.enable_tcp).unwrap_or(true),
                     socks_proxy_config: proxy_config,
                     utp_socket: listen_result.as_ref().and_then(|l| l.utp_socket.clone()),
@@ -810,6 +833,7 @@ impl Session {
                 spawner: spawner.clone(),
                 output_folder: default_output_folder,
                 next_id: AtomicUsize::new(0),
+                add_lock: Default::default(),
                 db: RwLock::new(Default::default()),
                 _cancellation_token_drop_guard: token.clone().drop_guard(),
                 cancellation_token: token,
@@ -817,6 +841,7 @@ impl Session {
                 listen_addr: listen_result.as_ref().map(|l| l.addr),
                 default_storage_factory: opts.default_storage_factory,
                 reqwest_client,
+                tracker_proxy: opts.tracker_proxy,
                 connector: stream_connector,
                 root_span: opts.root_span,
                 stats: Arc::new(SessionStats::new()),
@@ -905,8 +930,22 @@ impl Session {
                             match st {
                                 Some(st) => {
                                     let (id, st) = st?;
-                                    let span = add_torrent_span(st.info_hash());
+                                    let hash = *st.info_hash();
+                                    let span = add_torrent_span(&hash);
+                                    let restore = if let Some(allowed) = &opts.restore_torrents {
+                                        match allowed.get(&hash) {
+                                            Some((folders, files)) if st.matches_restore_folder(folders) => Some(files),
+                                            _ => continue,
+                                        }
+                                    } else {
+                                        None
+                                    };
                                     let (add_torrent, mut opts) = st.into_add_torrent()?;
+                                    if let Some(files) = restore {
+                                        opts.paused = true;
+                                        opts.only_files = files.clone();
+                                        opts.expected_info_hash = Some(hash);
+                                    }
                                     opts.preferred_id = Some(id);
                                     let fut = session.add_torrent(add_torrent, Some(opts));
                                     let fut = fut.instrument(span);
@@ -1207,12 +1246,13 @@ impl Session {
         &self,
         info: &ValidatedTorrentMetaV1Info<ByteBufOwned>,
         magnet_name: Option<&str>,
+        include_single: bool,
     ) -> anyhow::Result<Option<PathBuf>> {
         let files = info
             .iter_file_details()
             .map(|fd| Ok((fd.filename.to_pathbuf(), fd.len)))
             .collect::<anyhow::Result<Vec<(PathBuf, u64)>>>()?;
-        if files.len() < 2 {
+        if files.len() < 2 && !include_single {
             return Ok(None);
         }
 
@@ -1239,7 +1279,7 @@ impl Session {
         let longest = files
             .iter()
             .max_by_key(|(_, l)| l)
-            .unwrap()
+            .context("torrent has no files")?
             .0
             .file_stem()
             .context("can't determine longest filename")?;
@@ -1258,6 +1298,7 @@ impl Session {
             name,
         } = add_res;
 
+        anyhow::ensure!(opts.expected_info_hash.is_none_or(|expected| expected == info_hash), "This torrent's info hash has changed");
         let private = metadata.as_ref().is_some_and(|m| m.info.info().private);
 
         let make_peer_rx = || {
@@ -1316,11 +1357,11 @@ impl Session {
 
         let output_folder = match (opts.output_folder, opts.sub_folder) {
             (None, None) if opts.output_root.is_some() => PathBuf::from(opts.output_root.as_deref().unwrap()).join(
-                self.get_default_subfolder_for_torrent(&metadata.info, name.as_deref())?
+                self.get_default_subfolder_for_torrent(&metadata.info, name.as_deref(), opts.folder_for_single_file)?
                     .unwrap_or_default(),
             ),
             (None, None) => self.output_folder.join(
-                self.get_default_subfolder_for_torrent(&metadata.info, name.as_deref())?
+                self.get_default_subfolder_for_torrent(&metadata.info, name.as_deref(), false)?
                     .unwrap_or_default(),
             ),
             (Some(o), None) => PathBuf::from(o),
@@ -1347,6 +1388,7 @@ impl Session {
             .or_else(|| self.default_storage_factory.as_ref().map(|f| f.clone_box()))
             .unwrap_or_else(|| FilesystemStorageFactory::default().boxed());
 
+        let _adding = self.add_lock.lock().await;
         let id = if let Some(id) = opts.preferred_id {
             id
         } else if let Some(p) = self.persistence.as_ref() {
@@ -1358,18 +1400,37 @@ impl Session {
 
         let _permit = self.spawner.semaphore().acquire_owned().await?;
 
+        // Files and folders are made without holding the lock on the torrent list: everything else
+        // the app does with torrents (its once-a-second refresh included) needs that lock.
         let (managed_torrent, metadata) = {
-            let mut g = self.db.write();
-            if let Some((id, handle)) = g.torrents.iter().find_map(|(eid, t)| {
-                if t.info_hash() == info_hash || *eid == id {
-                    Some((*eid, t.clone()))
-                } else {
-                    None
+            {
+                let g = self.db.read();
+                if let Some((id, handle)) = g.torrents.iter().find_map(|(eid, t)| {
+                    if t.info_hash() == info_hash || *eid == id {
+                        Some((*eid, t.clone()))
+                    } else {
+                        None
+                    }
+                }) {
+                    return Ok(AddTorrentResponse::AlreadyManaged(id, handle));
                 }
-            }) {
-                return Ok(AddTorrentResponse::AlreadyManaged(id, handle));
             }
 
+            let output_folder = if opts.folder_for_single_file {
+                let root = Path::new(opts.output_root.as_deref().context("missing torrent destination")?);
+                let name = output_folder.file_name().context("missing torrent folder name")?.to_string_lossy();
+                let mut number = 0u32;
+                loop {
+                    let folder = if number == 0 { root.join(name.as_ref()) } else { root.join(format!("{name} ({number})")) };
+                    match std::fs::create_dir(&folder) {
+                        Ok(()) => break folder,
+                        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => number += 1,
+                        Err(error) => return Err(error).context("could not create the torrent folder"),
+                    }
+                }
+            } else {
+                output_folder
+            };
             let span = debug_span!(parent: self.rs(), "torrent", id);
             let peer_opts = self.merge_peer_opts(opts.peer_opts);
             let metadata = Arc::new(metadata);
@@ -1406,7 +1467,7 @@ impl Session {
                 only_files.clone(),
                 self.spawner
                     .block_in_place(|| minfo.storage_factory.create_and_init(&minfo, &metadata))?,
-                false,
+                opts.expected_info_hash.is_some() && opts.preferred_id.is_none(),
             ));
             let handle = Arc::new(ManagedTorrent {
                 locked: RwLock::new(ManagedTorrentLocked {
@@ -1419,15 +1480,13 @@ impl Session {
                 metadata: ArcSwapOption::new(Some(metadata.clone())),
             });
 
-            g.add_torrent(handle.clone(), id);
             (handle, metadata)
         };
 
-        if let Some(p) = self.persistence.as_ref()
-            && let Err(e) = p.store(id, &managed_torrent).await
-        {
-            self.db.write().torrents.remove(&id);
-            return Err(e);
+        // The add lock reserves the ID and hash until persistence has finished. No handle is
+        // visible if the caller cancels during the await. Restored metadata is already saved.
+        if opts.preferred_id.is_none() && let Some(p) = self.persistence.as_ref() {
+            p.store(id, &managed_torrent).await?;
         }
 
         let _e = managed_torrent.shared.span.clone().entered();
@@ -1435,6 +1494,7 @@ impl Session {
         managed_torrent
             .start(peer_rx, opts.paused)
             .context("error starting torrent")?;
+        self.db.write().add_torrent(managed_torrent.clone(), id);
 
         if let Some(name) = metadata.info.name() {
             info!(?name, "added torrent");
@@ -1485,6 +1545,8 @@ impl Session {
         }
 
         let metadata = removed.metadata.load_full().expect("TODO");
+        let progress = if delete_files { removed.stats().file_progress } else { Vec::new() };
+        let selected = removed.only_files().map(|files| files.into_iter().collect::<HashSet<_>>());
 
         let storage = removed
             .with_state_mut(|s| match s.take() {
@@ -1524,7 +1586,11 @@ impl Session {
             (Err(e), true) => return Err(e).context("torrent deleted, but could not delete files"),
             (Ok(storage), true) => {
                 debug!("will delete files");
-                remove_files_and_dirs(&metadata.file_infos, &storage);
+                // a skipped file goes only if the torrent put something in it (a piece it shares with a
+                // picked one): otherwise it's somebody else's file that happens to have the name
+                let failed = remove_files_and_dirs(&metadata.file_infos, &storage, |index| {
+                    selected.as_ref().is_none_or(|files| files.contains(&index)) || progress.get(index).is_some_and(|n| *n > 0)
+                });
                 if removed.shared().options.output_folder != self.output_folder
                     && let Err(e) = storage.remove_directory_if_empty(Path::new(""))
                 {
@@ -1533,6 +1599,11 @@ impl Session {
                         "error removing {:?}: {e:#}",
                         removed.shared().options.output_folder
                     )
+                }
+                if !failed.is_empty() {
+                    let folder = &removed.shared().options.output_folder;
+                    let files = failed.iter().map(|p| folder.join(p).display().to_string()).collect::<Vec<_>>();
+                    anyhow::bail!("Files still on disk: {}", files.join(", "));
                 }
             }
             (_, false) => {
@@ -1608,16 +1679,24 @@ impl Session {
             info_hash,
             session: self.clone(),
         };
-        let tracker_rx = TrackerComms::start(
-            info_hash,
-            self.peer_id,
-            trackers.into_iter().collect(),
-            Box::new(tracker_rx_stats),
-            force_tracker_interval,
-            self.announce_port().unwrap_or(4240),
-            self.reqwest_client.clone(),
-            self.udp_tracker_client.clone(),
-        );
+        let tracker_rx = (!trackers.is_empty())
+            .then(|| self.tracker_http_client(info_hash))
+            .and_then(|client| match client {
+                Ok(client) => TrackerComms::start(
+                    info_hash,
+                    self.peer_id,
+                    trackers.into_iter().collect(),
+                    Box::new(tracker_rx_stats),
+                    force_tracker_interval,
+                    self.announce_port().unwrap_or(4240),
+                    client,
+                    self.udp_tracker_client.clone(),
+                ),
+                Err(_) => {
+                    debug!(?info_hash, "tracker transport unavailable");
+                    None
+                }
+            });
 
         let initial_peers_rx = if initial_peers.is_empty() {
             None
@@ -1630,6 +1709,21 @@ impl Session {
                 initial_peers_rx,
             ),
             lsd_rx,
+        )
+    }
+
+    fn tracker_http_client(&self, info_hash: Id20) -> anyhow::Result<reqwest::Client> {
+        let Some(proxy) = &self.tracker_proxy else {
+            return Ok(self.reqwest_client.clone());
+        };
+        let proxy_url = proxy(info_hash)?;
+        let url = url::Url::parse(&proxy_url).context("invalid tracker SOCKS proxy")?;
+        anyhow::ensure!(url.scheme() == "socks5h", "trackers require a SOCKS5h proxy");
+        let proxy = reqwest::Proxy::all(url).context("error creating tracker SOCKS proxy")?;
+        tracker_http_client(
+            // The same explicit proxy applies to every redirect and retry.
+            reqwest::Client::builder().proxy(proxy).pool_max_idle_per_host(0),
+            &self.client_name_and_version,
         )
     }
 
@@ -1647,9 +1741,23 @@ impl Session {
         Ok(())
     }
 
-    pub async fn unpause(self: &Arc<Self>, handle: &ManagedTorrentHandle) -> anyhow::Result<()> {
+    /// Checks saved files without starting peers, including after a cancelled or failed check.
+    pub async fn check_paused(&self, handle: &ManagedTorrentHandle) -> anyhow::Result<()> {
+        handle.wait_until_check_stops().await;
+        if handle.with_state(|s| matches!(s, ManagedTorrentState::Initializing(_) | ManagedTorrentState::Error(_))) {
+            handle.start(None, true)?;
+        }
+        Ok(())
+    }
+
+    pub fn start_peers(self: &Arc<Self>, handle: &ManagedTorrentHandle) -> anyhow::Result<()> {
         let peer_rx = self.make_peer_rx_managed_torrent(handle, true);
-        handle.start(peer_rx, false)?;
+        handle.start(peer_rx, false)
+    }
+
+    pub async fn unpause(self: &Arc<Self>, handle: &ManagedTorrentHandle) -> anyhow::Result<()> {
+        handle.wait_until_check_stops().await;
+        self.start_peers(handle)?;
         self.try_update_persistence_metadata(handle).await;
         Ok(())
     }
@@ -1768,15 +1876,21 @@ pub(crate) struct ResolveMagnetResult {
     pub seen_peers: Vec<SocketAddr>,
 }
 
-fn remove_files_and_dirs(infos: &FileInfos, files: &dyn TorrentStorage) {
+fn remove_files_and_dirs(
+    infos: &FileInfos,
+    files: &dyn TorrentStorage,
+    eligible: impl Fn(usize) -> bool,
+) -> Vec<PathBuf> {
     let mut all_dirs = HashSet::new();
+    let mut failed = Vec::new();
     for (id, fi) in infos.iter().enumerate() {
-        if fi.attrs.padding {
+        if fi.attrs.padding || !eligible(id) {
             continue;
         }
         let mut fname = &*fi.relative_filename;
         if let Err(e) = files.remove_file(id, fname) {
             warn!(?fi.relative_filename, error=?e, "could not delete file");
+            failed.push(fname.to_path_buf());
         } else {
             debug!(?fi.relative_filename, "deleted the file")
         }
@@ -1800,6 +1914,7 @@ fn remove_files_and_dirs(infos: &FileInfos, files: &dyn TorrentStorage) {
             debug!("removed {dir:?}")
         }
     }
+    failed
 }
 
 // Ad adapter for converting stats into the format that tracker_comms accepts.
@@ -1851,6 +1966,122 @@ mod tests {
     use librqbit_core::torrent_metainfo::{TorrentMetaV1, torrent_from_bytes};
 
     use super::{is_bare_info_hash, torrent_file_from_info_bytes};
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn restore_preserves_pieces_and_accepts_priorities_during_a_cancelled_check() {
+        use super::{AddTorrent, AddTorrentOptions, Session, SessionOptions, SessionPersistenceConfig, TorrentIdOrHash};
+        use crate::{CreateTorrentOptions, create_torrent, spawn_utils::BlockingSpawner};
+        use std::{collections::{HashMap, HashSet}, time::Duration};
+
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("state");
+        let source = root.path().join("source");
+        let dir = root.path().join("files");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        const PIECE: usize = 16 * 1024;
+        for name in ["a", "b", "c"] {
+            std::fs::write(source.join(name), vec![b'x'; PIECE]).unwrap();
+        }
+        std::fs::copy(source.join("a"), dir.join("a")).unwrap();
+        std::fs::write(dir.join("c"), vec![b'x'; 2 * PIECE]).unwrap();
+        let bytes = create_torrent(&source, CreateTorrentOptions { piece_length: Some(PIECE as u32), ..Default::default() },
+            &BlockingSpawner::new(1)).await.unwrap().as_bytes().unwrap().to_vec();
+        let opts = || SessionOptions {
+            dht: None,
+            disable_trackers: true,
+            disable_local_service_discovery: true,
+            fastresume: true,
+            persistence: Some(SessionPersistenceConfig::Json { folder: Some(data.clone()) }),
+            ..Default::default()
+        };
+        let session = Session::new_with_opts(dir.clone(), opts()).await.unwrap();
+        let handle = session.add_torrent(AddTorrent::from_bytes(bytes), Some(AddTorrentOptions {
+            paused: true,
+            output_folder: Some(dir.to_string_lossy().into_owned()),
+            only_files: Some(vec![2, 1, 0]),
+            overwrite: true,
+            ..Default::default()
+        })).await.unwrap().into_handle().unwrap();
+        let timeout = Duration::from_secs(5);
+        // files are listed in whatever order the disk gives them
+        let at = |h: &super::ManagedTorrentHandle, name: &str| h.with_metadata(|m| m.file_infos.iter().position(|f| f.relative_filename == std::path::Path::new(name)).unwrap()).unwrap();
+        let (a, c) = (at(&handle, "a"), at(&handle, "c"));
+        tokio::time::timeout(timeout, handle.wait_until_initialized()).await.unwrap().unwrap();
+        assert_eq!(std::fs::metadata(dir.join("c")).unwrap().len(), (2 * PIECE) as u64);
+        assert!(!dir.join("b").exists());
+        let hash = handle.info_hash();
+        drop(handle);
+        session.stop().await;
+        drop(session);
+
+        let bitfield = data.join(format!("{hash:?}.bitv"));
+        assert!(bitfield.is_file());
+        let session = Session::new_with_opts(dir.clone(), SessionOptions {
+            concurrent_init_limit: Some(0),
+            restore_torrents: Some(HashMap::from([(hash, (vec![dir.clone()], None))])),
+            ..opts()
+        }).await.unwrap();
+        let kept = session.get(TorrentIdOrHash::Hash(hash)).unwrap();
+        assert_eq!(kept.only_files(), None);
+        assert!(bitfield.is_file(), "switching from explicit all to implicit all keeps the piece map");
+
+        kept.pause().unwrap();
+        kept.update_only_files(&HashSet::from([c, a])).unwrap();
+        session.concurrent_initialize_semaphore.add_permits(1);
+        tokio::time::timeout(timeout, async {
+            session.check_paused(&kept).await.unwrap();
+            kept.wait_until_initialized().await.unwrap();
+        }).await.unwrap();
+        assert_eq!(kept.only_files().map(HashSet::from_iter), Some(HashSet::from([a, c])));
+        assert!(kept.is_paused());
+        assert!(kept.live().is_none());
+        assert!(!dir.join("b").exists());
+
+        std::fs::write(dir.join("b"), vec![b'y'; PIECE]).unwrap();
+        session.delete(TorrentIdOrHash::Hash(hash), true).await.unwrap();
+        assert!(dir.join("b").is_file(), "an unrelated skipped file must be kept");
+        assert!(!dir.join("a").exists() && !dir.join("c").exists(), "picked files go, also after a restart");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fastresume_rejects_a_readable_piece_with_the_wrong_hash() {
+        use super::{AddTorrent, AddTorrentOptions, Session, SessionOptions, SessionPersistenceConfig, TorrentIdOrHash};
+        use crate::{CreateTorrentOptions, create_torrent, spawn_utils::BlockingSpawner};
+        use std::time::Duration;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("file");
+        std::fs::write(&path, b"good").unwrap();
+        let opts = || SessionOptions {
+            dht: None,
+            disable_trackers: true,
+            disable_local_service_discovery: true,
+            fastresume: true,
+            persistence: Some(SessionPersistenceConfig::Json { folder: Some(root.path().join("state")) }),
+            ..Default::default()
+        };
+        let bytes = create_torrent(&path, CreateTorrentOptions::default(), &BlockingSpawner::new(1))
+            .await.unwrap().as_bytes().unwrap().to_vec();
+        let session = Session::new_with_opts(root.path().to_path_buf(), opts()).await.unwrap();
+        let handle = session.add_torrent(AddTorrent::from_bytes(bytes), Some(AddTorrentOptions {
+            paused: true, overwrite: true, ..Default::default()
+        })).await.unwrap().into_handle().unwrap();
+        let timeout = Duration::from_secs(5);
+        tokio::time::timeout(timeout, handle.wait_until_initialized()).await.unwrap().unwrap();
+        assert!(handle.stats().finished);
+        let id = TorrentIdOrHash::Hash(handle.info_hash());
+        drop(handle);
+        session.stop().await;
+        drop(session);
+
+        std::fs::write(&path, b"bad!").unwrap();
+        let session = Session::new_with_opts(root.path().to_path_buf(), opts()).await.unwrap();
+        let handle = session.get(id).unwrap();
+        tokio::time::timeout(timeout, handle.wait_until_initialized()).await.unwrap().unwrap();
+        assert!(!handle.stats().finished);
+        assert_eq!(handle.stats().progress_bytes, 0);
+    }
 
     #[test]
     fn test_is_bare_info_hash() {

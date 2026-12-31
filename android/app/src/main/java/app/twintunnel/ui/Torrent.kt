@@ -27,6 +27,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import app.twintunnel.Engine
 import app.twintunnel.R
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -50,52 +52,69 @@ val PRIORITY = listOf(
     Triple(3, "Maximum", "Download before everything else."),
 )
 
-/** Sends changed priorities, raising before skipping so there's never a moment with nothing picked. */
-private suspend fun applyPriorities(id: String, before: List<Int>, after: List<Int>) {
-    val groups = sortedMapOf<Int, MutableList<Int>>(compareByDescending { it })
-    after.forEachIndexed { i, p -> if (p != before.getOrNull(i)) groups.getOrPut(p) { mutableListOf() } += i }
-    for ((p, files) in groups) Engine.call("set_file_priority", args("id" to id, "files" to JSONArray(files), "priority" to p))
-}
-
-private suspend fun loadDetail(id: String) = parseDetail(Engine.call("torrent_detail", args("id" to id)) as JSONObject)
+private suspend fun loadDetail(id: String, section: String? = null) =
+    parseDetail(Engine.call("torrent_detail", args("id" to id, "section" to section)) as JSONObject)
 
 // ---- the picker shown when a torrent is added ----
 
 @Composable
 fun ChooseFiles(store: Store, id: String, onClose: () -> Unit) {
     var det by remember(id) { mutableStateOf<Detail?>(null) }
-    var start by remember(id) { mutableStateOf(listOf<Int>()) }
     var prio by remember(id) { mutableStateOf(listOf<Int>()) }
     var busy by remember { mutableStateOf(false) }
     val d = store.s?.downloads?.firstOrNull { it.id == id }
     LaunchedEffect(id) {
         runCatching { loadDetail(id) }
-            .onSuccess { det = it; start = it.files.map { f -> f.priority }; prio = start }
-            .onFailure { store.toasts.error(it.message ?: "Couldn't read the torrent"); onClose() }
+            .onSuccess { det = it; prio = it.files.map { f -> f.priority } }
+            .onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                store.toasts.error(it.message ?: "Couldn't read the torrent")
+                onClose()
+            }
     }
-    val none = prio.isNotEmpty() && prio.all { it == 0 }
+    val none = prio.none { it > 0 }
+    val picked = det?.files?.sumOf { f -> if ((prio.getOrNull(f.index) ?: 1) > 0) f.size - f.done else 0L } ?: 0L
+    val free = det?.freeSpace
+    val tooBig = free != null && picked > free
     fun finish(run: Boolean) {
-        if (busy) return
+        if (busy || det == null || none || (run && tooBig)) return
         busy = true
-        store.act(if (run) "Downloading ${d?.name ?: "torrent"}" else "Added ${d?.name ?: "torrent"}, paused", then = { onClose() }) {
-            try {
-                applyPriorities(id, start, prio)
-                if (run) Engine.call("resume_download", args("id" to id))
-            } finally { busy = false }
-        }
+        val selected = JSONArray(prio)
+        store.act(if (run) "Started torrent" else "Added torrent, paused", then = { onClose() }) {
+            Engine.call("confirm_torrent", args("id" to id, "priorities" to selected, "start" to run))
+        }.invokeOnCompletion { busy = false }
     }
-    Sheet({ finish(false) }, d?.name ?: "Torrent", "Tick what to download. Saving to ${d?.dir ?: "your download folder"}.", scroll = false) {
+    Sheet({ if (!busy) onClose() }, d?.name ?: "Torrent", "Tick what to download. Saving to ${d?.dir ?: "your download folder"}.", scroll = false) {
         val dt = det
         if (dt == null) Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) { Spinner(C.muted, 18.dp) }
-        else TorrentFiles(dt.files, prio, { idx, v -> prio = prio.mapIndexed { i, p -> if (i in idx) v else p } }, Modifier.weight(1f, fill = false))
+        else TorrentFiles(dt.files, prio, { idx, v ->
+            prio = prio.toMutableList().apply { idx.forEach { if (it in indices) this[it] = v } }
+        }, Modifier.weight(1f, fill = false))
+        if (dt != null && free != null) SpaceLine(picked, free)
         Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button("Don't add", {
-                store.act(then = { onClose() }) { Engine.call("remove_download", args("id" to id, "deleteFiles" to true)) }
+                busy = true
+                store.act(then = { onClose() }) { Engine.call("remove_download", args("id" to id, "deleteFiles" to false)) }
+                    .invokeOnCompletion { busy = false }
             }, variant = V.Ghost, small = true, enabled = !busy, tip = "Don't add this torrent. Nothing has been downloaded yet.")
             Spacer(Modifier.weight(1f))
             Button("Add paused", { finish(false) }, small = true, enabled = !busy && !none && dt != null, tip = "Add it to the list paused, with these files picked. Press play when you want it.")
-            Button("Start", { finish(true) }, variant = V.Primary, small = true, enabled = !busy && !none && dt != null, busy = busy, tip = if (none) "Tick at least one file first." else "Start downloading the ticked files.")
+            Button("Start", { finish(true) }, variant = V.Primary, small = true, enabled = !busy && !none && dt != null && !tooBig, busy = busy, tip = if (none) "Tick at least one file first." else if (tooBig) "The ticked files don't fit on this phone. Untick some, or free up space." else "Start downloading the ticked files.")
         }
+    }
+}
+
+/** How much the ticked files need against what's free on the drive. */
+@Composable
+fun SpaceLine(need: Long, free: Long) {
+    val over = need > free
+    val frac = if (free > 0) (need.toFloat() / free).coerceAtMost(1f) else 1f
+    Column(Modifier.fillMaxWidth().padding(top = 14.dp)) {
+        Row(Modifier.fillMaxWidth()) {
+            Txt(if (over) "Needs ${bytes(need)}, ${bytes(need - free)} more than is free" else "Needs ${bytes(need)}", T.num(11.5.sp, color = if (over) C.bad else C.muted), Modifier.weight(1f), maxLines = 1)
+            Txt("${bytes(free)} free", T.num(11.5.sp, color = C.faint), maxLines = 1)
+        }
+        Bar(frac, if (over) C.bad else if (frac > 0.8f) C.amber else C.fg.copy(alpha = 0.7f), Modifier.padding(top = 6.dp))
     }
 }
 
@@ -288,12 +307,17 @@ private enum class Tab(val label: String, val tip: String) {
 @Composable
 fun TorrentDetails(store: Store, d: Download, links: List<Link>, onClose: () -> Unit) {
     var tab by remember { mutableStateOf(Tab.Files) }
-    var det by remember { mutableStateOf<Detail?>(null) }
-    val pending = remember { mutableStateMapOf<Int, Int>() }
-    LaunchedEffect(d.id) {
-        while (true) {
-            runCatching { loadDetail(d.id) }.onSuccess { det = it }
-            delay(1000)
+    var det by remember(d.id, tab) { mutableStateOf<Detail?>(null) }
+    val pending = remember(d.id) { mutableStateMapOf<Int, Pair<Int, Any>>() }
+    LaunchedEffect(d.id, tab) {
+        if (tab == Tab.Options) return@LaunchedEffect
+        val section = tab.name.lowercase()
+        snapshotFlow { store.visible }.collectLatest { visible ->
+            if (!visible) return@collectLatest
+            while (store.visible) {
+                runCatching { loadDetail(d.id, section) }.onSuccess { det = it }
+                delay(1000)
+            }
         }
     }
     val running = d.status == "running" || d.status == "seeding"
@@ -315,15 +339,26 @@ fun TorrentDetails(store: Store, d: Download, links: List<Link>, onClose: () -> 
         val dt = det
         Box(Modifier.heightIn(min = 300.dp)) {
             when {
+                tab == Tab.Options -> Options(store, d)
                 dt == null -> Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) { Spinner(C.muted, 18.dp) }
-                tab == Tab.Files -> TorrentFiles(dt.files, dt.files.map { pending[it.index] ?: it.priority }, { idx, v ->
-                    idx.forEach { pending[it] = v }
-                    store.act(then = { idx.forEach { pending.remove(it) } }) { Engine.call("set_file_priority", args("id" to d.id, "files" to JSONArray(idx), "priority" to v)) }
+                tab == Tab.Files -> TorrentFiles(dt.files, dt.files.map { pending[it.index]?.first ?: it.priority }, { idx, v ->
+                    val change = v to Any()
+                    idx.forEach { pending[it] = change }
+                    store.act {
+                        try {
+                            Engine.call("set_file_priority", args("id" to d.id, "files" to JSONArray(idx), "priority" to v))
+                        } finally {
+                            idx.forEach { if (pending[it] === change) pending.remove(it) }
+                            if (store.visible && tab == Tab.Files) {
+                                runCatching { loadDetail(d.id, "files") }.onSuccess { det = it }
+                            }
+                        }
+                    }
                 }, showProgress = true)
                 tab == Tab.Peers -> Peers(dt, links, running)
                 tab == Tab.Trackers -> Trackers(dt, links)
                 tab == Tab.Pieces -> Pieces(dt, running)
-                else -> Options(store, d)
+                else -> Unit
             }
         }
     }

@@ -30,6 +30,7 @@ use crate::{
     read_buf::ReadBuf,
     spawn_utils::BlockingSpawner,
     stream_connect::StreamConnector,
+    torrent_state::live::upload::UploadRequest,
     type_aliases::{BoxAsyncReadVectored, BoxAsyncWrite},
 };
 
@@ -62,7 +63,7 @@ pub enum WriterRequest {
     Message(Message<'static>),
     UtMetadata(UtMetadata<ByteBufOwned>),
     UtPex(UtPex<ByteBufOwned>),
-    ReadChunkRequest(ChunkInfo),
+    ReadChunkRequest(UploadRequest),
     Disconnect(anyhow::Result<()>),
 }
 
@@ -211,6 +212,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         &self,
         outgoing_chan: tokio::sync::mpsc::UnboundedReceiver<WriterRequest>,
         have_broadcast: tokio::sync::broadcast::Receiver<ValidPieceIndex>,
+        lifetime: Option<&tokio_util::sync::CancellationToken>,
     ) -> Result<()> {
         use tokio::io::AsyncWriteExt;
         let rwtimeout = self
@@ -227,7 +229,8 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         let (ckind, mut read, mut write) = with_timeout(
             "connecting",
             connect_timeout,
-            self.connector.connect(self.addr),
+            // TwinTunnel patch: the connector uses the job's hash and stops on pause.
+            self.connector.connect(self.info_hash, self.addr, lifetime),
         )
         .await?;
 
@@ -380,7 +383,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
 
                 tokio::task::yield_now().await;
 
-                let mut uploaded_add = None;
+                let mut uploaded = None;
 
                 trace!("about to send: {:?}", &req);
                 let ext_msg_ids = &|| {
@@ -401,7 +404,11 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                         Message::Extended(ExtendedMessage::UtPex(ut_pex.as_borrowed()))
                             .serialize(&mut *write_buf, ext_msg_ids)?
                     }
-                    WriterRequest::ReadChunkRequest(chunk) => {
+                    WriterRequest::ReadChunkRequest(request) => {
+                        if request.cancel.is_cancelled() {
+                            continue;
+                        }
+                        let chunk = &request.chunk;
                         #[allow(unused_mut)]
                         let mut skip_reading_for_e2e_tests = false;
 
@@ -434,19 +441,22 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                         }
 
                         // this whole section is an optimization
-                        let preamble_len = serialize_piece_preamble(&chunk, &mut *write_buf);
+                        let preamble_len = serialize_piece_preamble(chunk, &mut *write_buf);
                         let full_len = preamble_len + chunk.size as usize;
                         if !skip_reading_for_e2e_tests {
                             self.spawner
                                 .block_in_place_with_semaphore(|| {
                                     self.handler
-                                        .read_chunk(&chunk, &mut write_buf[preamble_len..full_len])
+                                        .read_chunk(chunk, &mut write_buf[preamble_len..full_len])
                                 })
                                 .await
                                 .map_err(Error::ReadChunk)?;
                         }
 
-                        uploaded_add = Some(chunk.size);
+                        if request.cancel.is_cancelled() {
+                            continue;
+                        }
+                        uploaded = Some(request);
                         full_len
                     }
                     WriterRequest::Disconnect(res) => {
@@ -465,8 +475,8 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 )
                 .await?;
 
-                if let Some(uploaded_add) = uploaded_add {
-                    self.handler.on_uploaded_bytes(uploaded_add)
+                if let Some(request) = uploaded {
+                    self.handler.on_uploaded_bytes(request.chunk.size)
                 }
             }
 

@@ -1,8 +1,9 @@
 // The file list of a torrent, as a folder tree with checkboxes: pick what to download.
-import { Fragment, useMemo, useState } from 'react'
+import { memo, useDeferredValue, useMemo, useState } from 'react'
 import { ChevronDown, ChevronRight, File, FileArchive, FileAudio, FileImage, FileText, FileVideo, Folder, FolderOpen, Search, SlidersHorizontal } from 'lucide-react'
 import type { TorrentFile } from '../lib/api'
 import { bytes } from '../lib/api'
+import { ViewportRows } from './ViewportRows'
 import { Checkbox, Menu, Tip, cn, inputCls } from './ui'
 
 export const PRIORITY = [
@@ -12,10 +13,10 @@ export const PRIORITY = [
   { v: 3, label: 'Maximum', tip: 'Download before everything else.' },
 ]
 
-type Node = { name: string; path: string; files: number[]; children: Map<string, Node>; file?: TorrentFile }
+type Node = { name: string; path: string; files: number[]; size: number; children: Map<string, Node>; file?: TorrentFile }
 
 function build(files: TorrentFile[]): Node {
-  const root: Node = { name: '', path: '', files: [], children: new Map() }
+  const root: Node = { name: '', path: '', files: [], size: 0, children: new Map() }
   for (const f of files) {
     const parts = f.path.split('/')
     let n = root
@@ -24,10 +25,11 @@ function build(files: TorrentFile[]): Node {
       const path = parts.slice(0, i + 1).join('/')
       let c = n.children.get(p)
       if (!c) {
-        c = { name: p, path, files: [], children: new Map() }
+        c = { name: p, path, files: [], size: 0, children: new Map() }
         n.children.set(p, c)
       }
       c.files.push(f.index)
+      c.size += f.size
       if (i === parts.length - 1) c.file = f
       n = c
     })
@@ -35,9 +37,11 @@ function build(files: TorrentFile[]): Node {
   return root
 }
 
+const fileOrder = new Intl.Collator(undefined, { numeric: true })
+
 function sorted(n: Node): Node[] {
   // folders first, then files, each by name
-  return [...n.children.values()].sort((a, b) => (a.file ? 1 : 0) - (b.file ? 1 : 0) || a.name.localeCompare(b.name, undefined, { numeric: true }))
+  return [...n.children.values()].sort((a, b) => (a.file ? 1 : 0) - (b.file ? 1 : 0) || fileOrder.compare(a.name, b.name))
 }
 
 const EXT: [RegExp, typeof File][] = [
@@ -49,7 +53,7 @@ const EXT: [RegExp, typeof File][] = [
 ]
 const iconOf = (name: string) => EXT.find(([r]) => r.test(name))?.[1] ?? File
 
-export function TorrentFiles({
+export const TorrentFiles = memo(function TorrentFiles({
   files, prio, onChange, showProgress = false, maxHeight = 'max-h-[46vh]',
 }: {
   files: TorrentFile[]
@@ -61,7 +65,6 @@ export function TorrentFiles({
 }) {
   const [q, setQ] = useState('')
   const tree = useMemo(() => build(files), [files])
-  const byIndex = useMemo(() => new Map(files.map((f) => [f.index, f])), [files])
   // the top folder (usually the torrent's name) starts open, deeper ones closed
   const [open, setOpen] = useState<Set<string>>(() => {
     const s = new Set<string>()
@@ -76,16 +79,35 @@ export function TorrentFiles({
     return s
   })
 
-  const sel = files.filter((f) => (prio[f.index] ?? 1) > 0)
-  const selBytes = sel.reduce((a, f) => a + f.size, 0)
-  const allBytes = files.reduce((a, f) => a + f.size, 0)
-  const all = files.map((f) => f.index)
-  const query = q.trim().toLowerCase()
-  const matches = query ? files.filter((f) => f.path.toLowerCase().includes(query)) : null
+  const { count, selBytes, allBytes } = useMemo(() => {
+    let count = 0, selBytes = 0, allBytes = 0
+    for (const f of files) {
+      allBytes += f.size
+      if ((prio[f.index] ?? 1) > 0) { count++; selBytes += f.size }
+    }
+    return { count, selBytes, allBytes }
+  }, [files, prio])
+  const all = useMemo(() => files.map((f) => f.index), [files])
+  const query = useDeferredValue(q.trim().toLowerCase())
+  const matches = useMemo(() => query ? files.filter(f => f.path.toLowerCase().includes(query)) : null, [files, query])
+  const pickedMatches = matches?.filter(f => (prio[f.index] ?? 1) > 0).length ?? 0
+  const rows = useMemo(() => {
+    type Row = { node?: Node; file?: TorrentFile; depth: number; key: string }
+    if (matches) return matches.map<Row>(file => ({ file, depth: 0, key: 'match:' + file.index }))
+    const result: Row[] = []
+    function visit(parent: Node, depth: number) {
+      for (const node of sorted(parent)) {
+        result.push({ node, file: node.file, depth, key: node.path })
+        if (!node.file && open.has(node.path)) visit(node, depth + 1)
+      }
+    }
+    visit(tree, 0)
+    return result
+  }, [matches, tree, open])
 
   const stateOf = (idx: number[]): boolean | 'indeterminate' => {
-    const on = idx.filter((i) => (prio[i] ?? 1) > 0).length
-    return on === 0 ? false : on === idx.length ? true : 'indeterminate'
+    const first = (prio[idx[0]] ?? 1) > 0
+    return idx.some((i) => ((prio[i] ?? 1) > 0) !== first) ? 'indeterminate' : first
   }
   const toggle = (idx: number[], on: boolean) => {
     if (on) {
@@ -162,7 +184,6 @@ export function TorrentFiles({
 
   function folderRow(n: Node, depth: number): React.ReactNode {
     const isOpen = open.has(n.path)
-    const size = n.files.reduce((a, i) => a + (byIndex.get(i)?.size ?? 0), 0)
     const st = stateOf(n.files)
     const flip = () => setOpen((s) => { const x = new Set(s); if (x.has(n.path)) x.delete(n.path); else x.add(n.path); return x })
     return (
@@ -177,13 +198,13 @@ export function TorrentFiles({
             <span className="flex"><Checkbox checked={st} onCheckedChange={(v) => toggle(n.files, v)} label={`Download everything in ${n.name}`} /></span>
           </Tip>
           {isOpen ? <FolderOpen className="size-4 shrink-0 text-muted" /> : <Folder className="size-4 shrink-0 text-muted" />}
-          <button type="button" onClick={flip} className="min-w-0 flex-1 truncate text-left text-[13px] font-medium">
+          <button type="button" title={isOpen ? 'Collapse this folder' : 'Expand this folder'} onClick={flip} className="min-w-0 flex-1 truncate text-left text-[13px] font-medium">
             {n.name} <span className="num ml-1 text-[11px] font-normal text-faint">{n.files.length} file{n.files.length === 1 ? '' : 's'}</span>
           </button>
-          <span className="num w-[72px] shrink-0 text-right text-xs text-faint">{bytes(size)}</span>
+          <span className="num w-[72px] shrink-0 text-right text-xs text-faint">{bytes(n.size)}</span>
           {st !== false ? prioMenu(n.files, `everything in ${n.name}`) : <span className="w-[42px]" />}
         </div>
-        {isOpen && sorted(n).map((c) => <Fragment key={c.path}>{c.file ? fileRow(c.file, depth + 1) : folderRow(c, depth + 1)}</Fragment>)}
+
       </>
     )
   }
@@ -193,39 +214,40 @@ export function TorrentFiles({
       <div className="mb-2 flex items-center gap-2">
         <div className="relative min-w-0 flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-faint" />
-          <input className={cn(inputCls, 'h-8 py-1 pl-8 text-[13px]')} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find files (e.g. .mkv, 1080p, S01E03)" aria-label="Find files" />
+          <input title="Filter files by name or extension" className={cn(inputCls, 'h-8 py-1 pl-8 text-[13px]')} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find files (e.g. .mkv, 1080p, S01E03)" aria-label="Find files" />
         </div>
         <Tip content={matches ? 'Tick every file that matches the search.' : 'Tick every file.'}>
           <button type="button" className="h-8 rounded-lg px-2.5 text-xs text-muted ring-1 ring-inset ring-line hover:bg-white/[0.05] hover:text-fg" onClick={() => toggle(matches ? matches.map((f) => f.index) : all, true)}>
             {matches ? 'Tick matches' : 'All'}
           </button>
         </Tip>
-        <Tip content={matches ? 'Untick every file that matches the search.' : 'Untick every file, then tick just the ones you want.'}>
-          <button type="button" className="h-8 rounded-lg px-2.5 text-xs text-muted ring-1 ring-inset ring-line hover:bg-white/[0.05] hover:text-fg" onClick={() => toggle(matches ? matches.map((f) => f.index) : all, false)}>
-            {matches ? 'Untick matches' : 'None'}
-          </button>
-        </Tip>
+        {(!showProgress || (pickedMatches > 0 && pickedMatches < count)) && (
+          <Tip content={matches ? 'Untick every file that matches the search.' : 'Untick every file, then tick just the ones you want.'}>
+            <button type="button" className="h-8 rounded-lg px-2.5 text-xs text-muted ring-1 ring-inset ring-line hover:bg-white/[0.05] hover:text-fg" onClick={() => toggle(matches ? matches.map((f) => f.index) : all, false)}>
+              {matches ? 'Untick matches' : 'None'}
+            </button>
+          </Tip>
+        )}
       </div>
 
-      <div className={cn('overflow-y-auto rounded-xl bg-black/20 p-1 ring-1 ring-inset ring-line', maxHeight)}>
+      <div data-viewport-scroll className={cn('overflow-y-auto rounded-xl bg-black/20 p-1 ring-1 ring-inset ring-line', maxHeight)}>
         {files.length === 0 && <p className="px-3 py-6 text-center text-xs text-faint">No file list yet.</p>}
-        {matches
-          ? matches.length === 0
-            ? <p className="px-3 py-6 text-center text-xs text-faint">No file matches “{q}”.</p>
-            : matches.map((f) => <Fragment key={f.index}>{fileRow(f, 0, true)}</Fragment>)
-          : sorted(tree).map((c) => <Fragment key={c.path}>{c.file ? fileRow(c.file, 0) : folderRow(c, 0)}</Fragment>)}
+        {matches?.length === 0 && <p className="px-3 py-6 text-center text-xs text-faint">No file matches “{query}”.</p>}
+        <ViewportRows items={rows} rowHeight={36} itemKey={r => r.key} render={r => (
+          r.file ? fileRow(r.file, r.depth, !!matches) : r.node && folderRow(r.node, r.depth)
+        )} />
       </div>
 
-      <p className={cn('mt-2 text-xs', sel.length === 0 ? 'text-amber-300' : 'text-faint')}>
-        {sel.length === 0 ? (
+      <p className={cn('mt-2 text-xs', count === 0 ? 'text-amber-300' : 'text-faint')}>
+        {count === 0 ? (
           'Nothing ticked. Tick at least one file.'
         ) : (
           <>
-            <span className="num text-muted">{sel.length}</span> of <span className="num">{files.length}</span> files ·{' '}
+            <span className="num text-muted">{count}</span> of <span className="num">{files.length}</span> files ·{' '}
             <span className="num text-muted">{bytes(selBytes)}</span> of <span className="num">{bytes(allBytes)}</span>
           </>
         )}
       </p>
     </div>
   )
-}
+})

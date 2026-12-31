@@ -356,10 +356,10 @@ impl ManagedTorrent {
                 }
                 ManagedTorrentState::Initializing(init) => {
                     let init = init.clone();
-                    init.clear_pause_request();
                     if !init.try_start_check() {
                         return Ok(());
                     }
+                    init.clear_pause_request();
 
                     let t = t.clone();
                     let span = t.shared().span.clone();
@@ -378,32 +378,36 @@ impl ManagedTorrent {
                                 .context("bug: concurrent init semaphore was closed")?;
 
                             let check_result = init.check().await;
+                            let mut g = t.locked.write();
                             init.finish_check();
-
+                            t.state_change_notify.notify_waiters();
+                            if !matches!(&g.state, ManagedTorrentState::Initializing(current) if Arc::ptr_eq(current, &init)) {
+                                return Ok(());
+                            }
                             match check_result {
-                                Ok(paused) => {
-                                    let mut g = t.locked.write();
-                                    if let ManagedTorrentState::Initializing(_) = &g.state {
-                                    } else {
-                                        debug!(
-                                            "no need to start torrent anymore, as it switched state from initializing"
-                                        );
-                                        return Ok(());
+                                Ok(mut paused) => {
+                                    if g.only_files != init.only_files {
+                                        let files = |selection: &Option<Vec<usize>>| -> HashSet<usize> {
+                                            selection.as_ref().map(|files| files.iter().copied().collect())
+                                                .unwrap_or_else(|| (0..init.metadata.file_infos.len()).collect())
+                                        };
+                                        let selected = files(&g.only_files);
+                                        if selected != files(&init.only_files)
+                                            && let Err(e) = paused.update_only_files(&selected)
+                                        {
+                                            g.state = ManagedTorrentState::Error(e);
+                                            return Ok(());
+                                        }
                                     }
-
                                     g.state = ManagedTorrentState::Paused(paused);
                                     t.state_change_notify.notify_waiters();
-                                    _start(&t, peer_rx, start_paused, session, Some(g), token)
+                                    let paused = g.paused;
+                                    _start(&t, peer_rx, paused, session, Some(g), token)
                                 }
+                                Err(_) if init.is_pause_requested() => Ok(()),
                                 Err(err) => {
-                                    if init.is_pause_requested() {
-                                        debug!("initial check paused");
-                                        t.state_change_notify.notify_waiters();
-                                        return Ok(());
-                                    }
-
                                     let result = anyhow::anyhow!("{:?}", err);
-                                    t.locked.write().state = ManagedTorrentState::Error(err);
+                                    g.state = ManagedTorrentState::Error(err);
                                     t.state_change_notify.notify_waiters();
                                     Err(result)
                                 }
@@ -482,7 +486,7 @@ impl ManagedTorrent {
     }
 
     /// Pause the torrent if it's live.
-    pub(crate) fn pause(&self) -> anyhow::Result<()> {
+    pub fn pause(&self) -> anyhow::Result<()> {
         let mut g = self.locked.write();
         match &g.state {
             ManagedTorrentState::Live(live) => {
@@ -511,6 +515,10 @@ impl ManagedTorrent {
 
     /// Get stats.
     pub fn stats(&self) -> TorrentStats {
+        self.stats_with_files(true)
+    }
+
+    pub fn stats_with_files(&self, files: bool) -> TorrentStats {
         use stats::TorrentStatsState as S;
         let mut resp = TorrentStats {
             total_bytes: self
@@ -541,7 +549,7 @@ impl ManagedTorrent {
                     resp.total_bytes = hns.total();
                     resp.progress_bytes = hns.progress();
                     resp.finished = hns.finished();
-                    resp.file_progress = p.chunk_tracker.per_file_have_bytes().to_owned();
+                    if files { resp.file_progress = p.chunk_tracker.per_file_have_bytes().to_owned(); }
                 }
                 ManagedTorrentState::Live(l) => {
                     resp.state = S::Live;
@@ -551,12 +559,14 @@ impl ManagedTorrent {
                     resp.progress_bytes = hns.progress();
                     resp.finished = hns.finished();
                     resp.uploaded_bytes = l.get_uploaded_bytes();
-                    resp.file_progress = l
-                        .lock_read("file_progress")
-                        .get_chunks()
-                        .ok()
-                        .map(|c| c.per_file_have_bytes().to_owned())
-                        .unwrap_or_default();
+                    if files {
+                        resp.file_progress = l
+                            .lock_read("file_progress")
+                            .get_chunks()
+                            .ok()
+                            .map(|c| c.per_file_have_bytes().to_owned())
+                            .unwrap_or_default();
+                    }
                     resp.live = Some(live_stats);
                 }
                 ManagedTorrentState::Error(e) => {
@@ -573,25 +583,34 @@ impl ManagedTorrent {
         resp
     }
 
+    pub(crate) async fn wait_until_check_stops(&self) {
+        loop {
+            let changed = self.state_change_notify.notified();
+            if !self.with_state(|s| matches!(s, ManagedTorrentState::Initializing(init)
+                if init.is_pause_requested() && init.is_check_running()))
+            {
+                return;
+            }
+            changed.await;
+        }
+    }
+
     #[inline(never)]
     pub fn wait_until_initialized(&self) -> BoxFuture<'_, anyhow::Result<()>> {
         async move {
-            // TODO: rewrite, this polling is horrible
             loop {
+                let changed = self.state_change_notify.notified();
                 let done = self.with_state(|s| match s {
+                    ManagedTorrentState::Initializing(init) if init.is_pause_requested() && !init.is_check_running() => {
+                        bail!("The disk check was paused")
+                    }
                     ManagedTorrentState::Initializing(_) => Ok(false),
                     ManagedTorrentState::Error(e) => bail!("{:?}", e),
                     ManagedTorrentState::None => bail!("bug: torrent state is None"),
                     _ => Ok(true),
                 })?;
-                if done {
-                    return Ok(());
-                }
-                let _ = timeout(
-                    Duration::from_millis(100),
-                    self.state_change_notify.notified(),
-                )
-                .await;
+                if done { return Ok(()); }
+                changed.await;
             }
         }
         .boxed()
@@ -622,9 +641,8 @@ impl ManagedTorrent {
         .boxed()
     }
 
-    // Returns true if needed to unpause torrent.
-    // This is just implementation detail - it's easier to pause/unpause than to tinker with internals.
-    pub(crate) fn update_only_files(&self, only_files: &HashSet<usize>) -> anyhow::Result<()> {
+    /// Updates the selected files immediately or saves them for a check in progress.
+    pub fn update_only_files(&self, only_files: &HashSet<usize>) -> anyhow::Result<()> {
         let metadata = self.metadata.load();
         let metadata = metadata.as_ref().context("torrent is not resolved")?;
         let file_count = metadata.file_infos.len();
@@ -640,7 +658,7 @@ impl ManagedTorrent {
 
         let mut g = self.locked.write();
         match &mut g.state {
-            ManagedTorrentState::Initializing(_) => bail!("can't update initializing torrent"),
+            ManagedTorrentState::Initializing(_) => {}
             ManagedTorrentState::Error(_) => {}
             ManagedTorrentState::None => {}
             ManagedTorrentState::Paused(p) => {
@@ -651,7 +669,11 @@ impl ManagedTorrent {
             }
         };
 
-        g.only_files = Some(only_files.iter().copied().collect());
+        g.only_files = (only_files.len() != file_count).then(|| {
+            let mut files: Vec<_> = only_files.iter().copied().collect();
+            files.sort_unstable();
+            files
+        });
         Ok(())
     }
 }
@@ -711,7 +733,7 @@ fn spawn_peer_adder(live: &Arc<TorrentStateLive>, mut peer_rx: PeerStream) {
                                 Some(live) => live,
                                 None => return Ok(()),
                             };
-                            live.add_peer_if_not_seen(peer)?;
+                            live.add_announced_peer(peer)?;
                         }
                         Ok(None) => {
                             debug!("peer_rx closed, closing peer adder");

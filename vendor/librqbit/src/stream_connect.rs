@@ -5,6 +5,8 @@ use librqbit_dualstack_sockets::ConnectOpts;
 use librqbit_utp::{BindDevice, UtpSocketUdp};
 use serde::Serialize;
 use tracing::debug;
+use librqbit_core::hash_id::Id20;
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     Error, PeerConnectionOptions, Result,
@@ -32,6 +34,30 @@ impl std::fmt::Display for ConnectionKind {
     }
 }
 
+/// TwinTunnel patch (see PATCHED.md): the app opens peer connections itself, straight into its
+/// VPN tunnels, instead of through its own SOCKS proxy on loopback.
+pub type BoxPeerRead = Box<dyn tokio::io::AsyncRead + Unpin + Send + 'static>;
+pub type BoxPeerWrite = Box<dyn tokio::io::AsyncWrite + Unpin + Send + 'static>;
+
+pub trait PeerConnector: Send + Sync + 'static {
+    fn connect(
+        &self,
+        _addr: SocketAddr,
+    ) -> futures::future::BoxFuture<'static, std::io::Result<(BoxPeerRead, BoxPeerWrite)>> {
+        Box::pin(async { Err(std::io::Error::other("no peer transport configured")) })
+    }
+
+    /// TwinTunnel patch: the hash is known during magnet discovery and in the live torrent.
+    fn connect_for_torrent(
+        &self,
+        _info_hash: Id20,
+        addr: SocketAddr,
+        _lifetime: Option<&CancellationToken>,
+    ) -> futures::future::BoxFuture<'static, std::io::Result<(BoxPeerRead, BoxPeerWrite)>> {
+        self.connect(addr)
+    }
+}
+
 pub struct ConnectionOptions {
     // socks5://[username:password@]host:port
     // If set, all outgoing connections will go through the proxy over TCP.
@@ -39,6 +65,8 @@ pub struct ConnectionOptions {
     // TCP outgoing connections are enabled by default
     pub enable_tcp: bool,
     pub peer_opts: Option<PeerConnectionOptions>,
+    /// TwinTunnel patch: when set, peer connections use this.
+    pub connector: Option<Arc<dyn PeerConnector>>,
 }
 
 impl Default for ConnectionOptions {
@@ -47,6 +75,7 @@ impl Default for ConnectionOptions {
             enable_tcp: true,
             proxy_url: None,
             peer_opts: None,
+            connector: None,
         }
     }
 }
@@ -58,8 +87,9 @@ pub(crate) struct SocksProxyConfig {
     pub username_password: Option<(String, String)>,
 }
 
-#[derive(Default, Debug, Clone)]
+#[derive(Default, Clone)]
 pub(crate) struct StreamConnectorArgs {
+    pub connector: Option<Arc<dyn PeerConnector>>,
     pub enable_tcp: bool,
     pub socks_proxy_config: Option<SocksProxyConfig>,
     pub utp_socket: Option<Arc<UtpSocketUdp>>,
@@ -127,8 +157,8 @@ gen_stats!(ConnectStatsAtomic ConnectStatsSnapshot, [], [
     utp PerFamilyAtomic PerFamilySnapshot
 ]);
 
-#[derive(Debug)]
 pub(crate) struct StreamConnector {
+    connector: Option<Arc<dyn PeerConnector>>,
     proxy_config: Option<SocksProxyConfig>,
     enable_tcp: bool,
     bind_device: Option<BindDevice>,
@@ -141,7 +171,7 @@ impl StreamConnector {
     pub async fn new(config: StreamConnectorArgs) -> anyhow::Result<Self> {
         #[allow(clippy::single_match)]
         match (
-            config.socks_proxy_config.is_some(),
+            config.socks_proxy_config.is_some() || config.connector.is_some(),
             config.enable_tcp,
             config.utp_socket.is_some(),
         ) {
@@ -154,6 +184,7 @@ impl StreamConnector {
         }
 
         Ok(Self {
+            connector: config.connector,
             proxy_config: config.socks_proxy_config,
             enable_tcp: config.enable_tcp,
             utp_socket: config.utp_socket,
@@ -211,7 +242,9 @@ impl StreamConnector {
 
     pub async fn connect(
         &self,
+        info_hash: Id20,
         addr: SocketAddr,
+        lifetime: Option<&CancellationToken>,
     ) -> Result<(ConnectionKind, BoxAsyncReadVectored, BoxAsyncWrite)> {
         if addr.port() == 0 {
             return Err(Error::Anyhow(anyhow::anyhow!(
@@ -227,6 +260,22 @@ impl StreamConnector {
             )));
         }
 
+        if let Some(c) = self.connector.as_ref() {
+            let (r, w) = self
+                .with_stat(
+                    ConnectionKind::Socks,
+                    addr.is_ipv6(),
+                    c.connect_for_torrent(info_hash, addr, lifetime),
+                )
+                .await
+                .map_err(|e| Error::Anyhow(anyhow::anyhow!(e)))?;
+            debug!(?addr, "connected through the app's connector");
+            return Ok((
+                ConnectionKind::Socks,
+                Box::new(r.into_vectored_compat()),
+                w,
+            ));
+        }
         if let Some(proxy) = self.proxy_config.as_ref() {
             let (r, w) = self
                 .with_stat(ConnectionKind::Socks, addr.is_ipv6(), proxy.connect(addr))
@@ -372,5 +421,15 @@ mod tests {
     fn test_parse_rejects_garbage() {
         assert!(SocksProxyConfig::parse("not a url").is_err());
         assert!(SocksProxyConfig::parse("socks5://").is_err());
+    }
+}
+
+impl std::fmt::Debug for StreamConnector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamConnector")
+            .field("custom", &self.connector.is_some())
+            .field("proxy_config", &self.proxy_config)
+            .field("enable_tcp", &self.enable_tcp)
+            .finish()
     }
 }

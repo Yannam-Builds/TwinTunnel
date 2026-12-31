@@ -42,10 +42,11 @@
 pub mod peer;
 pub mod peers;
 pub mod stats;
+pub(crate) mod upload;
 
 use std::{
     borrow::Cow,
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     net::{IpAddr, SocketAddr},
     num::NonZeroU32,
     sync::{
@@ -78,10 +79,11 @@ use peer_binary_protocol::{
 };
 use tokio::sync::{
     Notify, OwnedSemaphorePermit, Semaphore,
-    mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+    mpsc::{Receiver, Sender, channel, error::TrySendError, unbounded_channel},
 };
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, debug_span, error, info, trace, warn};
+use upload::{UploadRequest, UploadRequests};
 
 use crate::{
     Error,
@@ -171,6 +173,7 @@ impl TorrentStateLocked {
 }
 
 const FLUSH_BITV_EVERY_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_PENDING_UPLOADS: usize = 8192;
 
 pub enum AddIncomingPeerResult {
     Added,
@@ -195,7 +198,7 @@ pub struct TorrentStateLive {
     peer_semaphore: Arc<Semaphore>,
 
     // The queue for peer manager to connect to them.
-    peer_queue_tx: UnboundedSender<SocketAddr>,
+    peer_queue_tx: Sender<(SocketAddr, Arc<AtomicPeerCounters>)>,
 
     finished_notify: Notify,
     new_pieces_notify: Notify,
@@ -209,10 +212,10 @@ pub struct TorrentStateLive {
     pub(crate) streams: Arc<TorrentStreams>,
     have_broadcast_tx: tokio::sync::broadcast::Sender<ValidPieceIndex>,
 
-    ratelimit_upload_tx: tokio::sync::mpsc::UnboundedSender<(
-        tokio::sync::mpsc::UnboundedSender<WriterRequest>,
-        ChunkInfo,
-    )>,
+    pending_uploads: Mutex<VecDeque<(PeerTx, UploadRequest)>>,
+    cancelled_uploads: AtomicBool,
+    upload_ready: Notify,
+    upload_slots: Arc<Semaphore>,
     ratelimits: Limits,
 }
 
@@ -230,7 +233,7 @@ impl TorrentStateLive {
         fatal_errors_tx: tokio::sync::oneshot::Sender<anyhow::Error>,
         cancellation_token: CancellationToken,
     ) -> anyhow::Result<Arc<Self>> {
-        let (peer_queue_tx, peer_queue_rx) = unbounded_channel();
+        let (peer_queue_tx, peer_queue_rx) = channel(peers::MAX_KNOWN_PEERS);
         let session = paused
             .shared
             .session
@@ -259,10 +262,6 @@ impl TorrentStateLive {
 
         let (have_broadcast_tx, _) = tokio::sync::broadcast::channel(128);
 
-        let (ratelimit_upload_tx, ratelimit_upload_rx) = tokio::sync::mpsc::unbounded_channel::<(
-            tokio::sync::mpsc::UnboundedSender<WriterRequest>,
-            ChunkInfo,
-        )>();
         let ratelimits = Limits::new(paused.shared.options.ratelimits);
 
         let state = Arc::new(TorrentStateLive {
@@ -273,6 +272,7 @@ impl TorrentStateLive {
                 stats: Default::default(),
                 states: Default::default(),
                 live_outgoing_peers: Default::default(),
+                admit: Default::default(),
             },
             _locked: RwLock::new(TorrentStateLocked {
                 pieces: Some(PieceTracker::new(paused.chunk_tracker)),
@@ -301,7 +301,10 @@ impl TorrentStateLive {
             per_piece_locks: (0..lengths.total_pieces())
                 .map(|_| RwLock::new(()))
                 .collect(),
-            ratelimit_upload_tx,
+            pending_uploads: Default::default(),
+            cancelled_uploads: AtomicBool::new(false),
+            upload_ready: Notify::new(),
+            upload_slots: Arc::new(Semaphore::new(MAX_PENDING_UPLOADS)),
             ratelimits,
         });
 
@@ -344,7 +347,7 @@ impl TorrentStateLive {
         state.spawn(
             debug_span!(parent: state.shared.span.clone(), "upload_scheduler"),
             format!("[{}]upload_scheduler", state.shared.id),
-            state.clone().task_upload_scheduler(ratelimit_upload_rx),
+            state.clone().task_upload_scheduler(),
         );
         Ok(state)
     }
@@ -384,6 +387,10 @@ impl TorrentStateLive {
             }
         };
 
+        let admit = self.peers.admit.lock();
+        if !self.peers.states.contains_key(&checked_peer.addr) && !self.peers.make_room() {
+            return Ok(AddIncomingPeerResult::ConcurrencyLimitReached);
+        }
         let counters = match self.peers.states.entry(checked_peer.addr) {
             Entry::Occupied(mut occ) => {
                 let peer = occ.get_mut();
@@ -408,8 +415,8 @@ impl TorrentStateLive {
             }
             Entry::Vacant(vac) => {
                 atomic_inc(&self.peers.stats.seen);
+                atomic_inc(&self.peers.session_stats.seen);
                 let peer = Peer::new_live_for_incoming_connection(
-                    *vac.key(),
                     checked_peer.handshake.peer_id,
                     tx.clone(),
                     &self.peers,
@@ -420,6 +427,7 @@ impl TorrentStateLive {
                 counters
             }
         };
+        drop(admit);
         atomic_inc(&counters.incoming_connections);
 
         self.spawn(
@@ -440,35 +448,34 @@ impl TorrentStateLive {
         Ok(AddIncomingPeerResult::Added)
     }
 
-    async fn task_upload_scheduler(
-        self: Arc<Self>,
-        mut rx: tokio::sync::mpsc::UnboundedReceiver<(
-            tokio::sync::mpsc::UnboundedSender<WriterRequest>,
-            ChunkInfo,
-        )>,
-    ) -> crate::Result<()> {
-        while let Some((tx, ci)) = rx.recv().await {
+    async fn task_upload_scheduler(self: Arc<Self>) -> crate::Result<()> {
+        loop {
+            let next = self.pending_uploads.lock().pop_front();
+            let Some((tx, request)) = next else {
+                self.upload_ready.notified().await;
+                continue;
+            };
+            let Some(size) = NonZeroU32::new(request.chunk.size) else { continue };
             tokio::select! {
-                _ = tx.closed() => {
-                    continue;
-                }
-                res = self.ratelimits.prepare_for_upload(NonZeroU32::new(ci.size).unwrap()) => {
+                biased;
+                _ = request.cancel.cancelled() => continue,
+                _ = tx.closed() => continue,
+                res = self.ratelimits.prepare_for_upload(size) => {
                     res?;
                 }
             };
             if let Some(session) = self.shared.session.upgrade() {
                 tokio::select! {
-                    _ = tx.closed() => {
-                        continue;
-                    }
-                    res = session.ratelimits.prepare_for_upload(NonZeroU32::new(ci.size).unwrap()) => {
+                    biased;
+                    _ = request.cancel.cancelled() => continue,
+                    _ = tx.closed() => continue,
+                    res = session.ratelimits.prepare_for_upload(size) => {
                         res?;
                     }
                 }
             }
-            let _ = tx.send(WriterRequest::ReadChunkRequest(ci));
+            let _ = tx.send(WriterRequest::ReadChunkRequest(request));
         }
-        Ok(())
     }
 
     async fn task_manage_incoming_peer(
@@ -490,6 +497,7 @@ impl TorrentStateLive {
             first_message_received: AtomicBool::new(false),
             cancel_token: self.cancellation_token.child_token(),
             client_name_and_version: self.shared.client_name_and_version().to_owned(),
+            uploads: Default::default(),
         };
         let _token_guard = handler.cancel_token.clone().drop_guard();
         let options = PeerConnectionOptions {
@@ -534,14 +542,13 @@ impl TorrentStateLive {
     async fn task_manage_outgoing_peer(
         self: Arc<Self>,
         addr: SocketAddr,
+        counters: Arc<AtomicPeerCounters>,
         permit: OwnedSemaphorePermit,
     ) -> crate::Result<()> {
         let state = self;
-        let (rx, tx) = state.peers.mark_peer_connecting(addr)?;
-        let counters = state
-            .peers
-            .with_peer(addr, |p| p.stats.counters.clone())
-            .ok_or(Error::BugPeerNotFound)?;
+        let Some((rx, tx)) = state.peers.mark_peer_connecting(addr, &counters) else {
+            return Ok(());
+        };
 
         let handler = PeerHandler {
             addr,
@@ -554,6 +561,7 @@ impl TorrentStateLive {
             first_message_received: AtomicBool::new(false),
             cancel_token: state.cancellation_token.child_token(),
             client_name_and_version: state.shared.client_name_and_version().to_owned(),
+            uploads: Default::default(),
         };
         let _token_guard = handler.cancel_token.clone().drop_guard();
 
@@ -576,9 +584,10 @@ impl TorrentStateLive {
                 .task_peer_chunk_requester()
                 .instrument(debug_span!("chunk_requester"))
         );
+        // TwinTunnel patch: a late peer task must not dial after this torrent is paused.
         let conn_manager = aframe!(
             peer_connection
-                .manage_peer_outgoing(rx, state.have_broadcast_tx.subscribe())
+                .manage_peer_outgoing(rx, state.have_broadcast_tx.subscribe(), Some(&handler.cancel_token))
                 .instrument(debug_span!("peer_connection"))
         );
 
@@ -607,14 +616,24 @@ impl TorrentStateLive {
 
     async fn task_peer_adder(
         self: Arc<Self>,
-        mut peer_queue_rx: UnboundedReceiver<SocketAddr>,
+        mut peer_queue_rx: Receiver<(SocketAddr, Arc<AtomicPeerCounters>)>,
     ) -> crate::Result<()> {
         let state = self;
         loop {
-            let addr = peer_queue_rx.recv().await.ok_or(Error::TorrentIsNotLive)?;
+            let (addr, counters) = peer_queue_rx.recv().await.ok_or(Error::TorrentIsNotLive)?;
+            let still_queued = |p: &Peer| {
+                Arc::ptr_eq(&p.stats.counters, &counters) && matches!(p.get_state(), PeerState::Queued)
+            };
+            if state.peers.with_peer(addr, still_queued) != Some(true) {
+                continue;
+            }
             if state.shared.options.disable_upload() && state.is_finished_and_no_active_streams() {
                 debug!(?addr, "ignoring peer as we are finished");
-                state.peers.mark_peer_not_needed(addr);
+                state.peers.with_peer_mut(addr, "finished peer", |peer| {
+                    if still_queued(peer) {
+                        peer.set_not_needed(&state.peers);
+                    }
+                });
                 continue;
             }
 
@@ -626,11 +645,13 @@ impl TorrentStateLive {
 
             if session.ipv4_only && addr.is_ipv6() {
                 debug!(?addr, "skipping ipv6 peer (ipv4_only=true)");
+                state.peers.drop_peer_if(addr, still_queued);
                 continue;
             }
 
             if addr.port() == 0 {
                 debug!(?addr, "skipping peer with port 0");
+                state.peers.drop_peer_if(addr, still_queued);
                 continue;
             }
 
@@ -641,6 +662,7 @@ impl TorrentStateLive {
                     .blocked_outgoing
                     .fetch_add(1, Ordering::Relaxed);
                 debug!(?addr, "blocked outgoing connection (by the blacklist)");
+                state.peers.drop_peer_if(addr, still_queued);
                 continue;
             }
 
@@ -655,6 +677,7 @@ impl TorrentStateLive {
                     .blocked_outgoing
                     .fetch_add(1, Ordering::Relaxed);
                 debug!(?addr, "blocked outgoing connection (by the allowlist)");
+                state.peers.drop_peer_if(addr, still_queued);
                 continue;
             }
 
@@ -662,7 +685,7 @@ impl TorrentStateLive {
             state.spawn(
                 debug_span!(parent: state.shared.span.clone(), "manage_peer", peer = ?addr),
                 format!("[{}][addr={addr}]manage_peer", state.shared.id),
-                aframe!(state.clone().task_manage_outgoing_peer(addr, permit)),
+                aframe!(state.clone().task_manage_outgoing_peer(addr, counters, permit)),
             );
         }
     }
@@ -729,16 +752,38 @@ impl TorrentStateLive {
 
     /// TwinTunnel patch: public, so peers found outside librqbit can be added to a live torrent.
     pub fn add_peer_if_not_seen(&self, addr: SocketAddr) -> crate::Result<bool> {
-        match self.peers.add_if_not_seen(addr) {
-            Some(handle) => handle,
-            None => return Ok(false),
+        if self.cancellation_token.is_cancelled() {
+            return Err(Error::TorrentIsNotLive);
+        }
+        let permit = match self.peer_queue_tx.try_reserve() {
+            Ok(permit) => permit,
+            Err(TrySendError::Full(_)) => return Ok(false),
+            Err(TrySendError::Closed(_)) => return Err(Error::TorrentIsNotLive),
         };
-
-        self.peer_queue_tx
-            .send(addr)
-            .ok()
-            .ok_or(Error::TorrentIsNotLive)?;
+        let Some(counters) = self.peers.add_if_not_seen(addr) else { return Ok(false) };
+        permit.send((addr, counters));
         Ok(true)
+    }
+
+    /// TwinTunnel patch: a peer a tracker named. One we stopped talking to while seeding gets
+    /// another try: nobody can connect to us, so otherwise it would never hear from us again.
+    pub fn add_announced_peer(&self, addr: SocketAddr) -> crate::Result<bool> {
+        if self.add_peer_if_not_seen(addr)? {
+            return Ok(true);
+        }
+        // asked before the peer table is touched (see update_only_files)
+        if !self.is_finished() {
+            return Ok(false);
+        }
+        let Ok(permit) = self.peer_queue_tx.try_reserve() else { return Ok(false) };
+        Ok(self.peers.with_peer_mut(addr, "retry announced peer", |peer| {
+            if !matches!(peer.get_state(), PeerState::NotNeeded) {
+                return false;
+            }
+            peer.set_state(PeerState::Queued, &self.peers);
+            permit.send((addr, peer.stats.counters.clone()));
+            true
+        }).unwrap_or(false))
     }
 
     pub fn stats_snapshot(&self) -> StatsSnapshot {
@@ -923,27 +968,33 @@ impl TorrentStateLive {
 
     fn disconnect_all_peers_that_have_full_torrent(&self) {
         for mut pe in self.peers.states.iter_mut() {
-            if let PeerState::Live(l) = pe.value().get_state()
-                && l.has_full_torrent(self.lengths.total_pieces() as usize)
+            if let Some(l) = pe.value_mut().get_live_mut()
+                && !l.disconnecting && l.has_full_torrent(self.lengths.total_pieces() as usize)
             {
-                let prev = pe.value_mut().set_not_needed(&self.peers);
-                let _ = prev
-                    .take_live_no_counters()
-                    .unwrap()
-                    .tx
-                    .send(WriterRequest::Disconnect(Ok(())));
+                l.disconnecting = true;
+                let _ = l.tx.send(WriterRequest::Disconnect(Ok(())));
             }
         }
     }
 
     pub(crate) fn reconnect_all_not_needed_peers(&self) {
-        self.peers
-            .states
-            .iter_mut()
-            .filter_map(|mut p| p.value_mut().reconnect_not_needed_peer(&self.peers))
-            .map(|socket_addr| self.peer_queue_tx.send(socket_addr))
-            .take_while(|r| r.is_ok())
-            .last();
+        let peers: Vec<_> = self.peers.states.iter().filter_map(|p| {
+            if !matches!(p.get_state(), PeerState::NotNeeded) { return None; }
+            Some((*p.key(), p.outgoing_address?))
+        }).collect();
+        for (addr, outgoing) in peers {
+            if addr != outgoing {
+                let _ = self.add_peer_if_not_seen(outgoing);
+                continue;
+            }
+            let Ok(permit) = self.peer_queue_tx.try_reserve() else { break };
+            self.peers.with_peer_mut(addr, "reconnect idle peer", |peer| {
+                if matches!(peer.get_state(), PeerState::NotNeeded) {
+                    peer.set_state(PeerState::Queued, &self.peers);
+                    permit.send((addr, peer.stats.counters.clone()));
+                }
+            });
+        }
     }
 
     async fn task_send_pex_to_peer(
@@ -1066,6 +1117,7 @@ struct PeerHandler {
     addr: SocketAddr,
     incoming: bool,
     tx: PeerTx,
+    uploads: UploadRequests,
 
     first_message_received: AtomicBool,
 
@@ -1116,8 +1168,13 @@ impl PeerConnectionHandler for &'_ PeerHandler {
             Message::NotInterested => {
                 trace!("received \"not interested\", but we don't process it yet")
             }
-            Message::Cancel(_) => {
-                trace!("received \"cancel\", but we don't process it yet")
+            Message::Cancel(request) => {
+                if let Some(piece) = self.state.lengths.validate_piece_index(request.index)
+                    && let Some(chunk) = self.state.lengths.chunk_info_from_received_data(piece, request.begin, request.length)
+                    && self.uploads.cancel(&chunk)
+                {
+                    self.state.cancelled_uploads.store(true, Ordering::Release);
+                }
             }
             Message::Extended(ExtendedMessage::UtMetadata(UtMetadata::Request(
                 metadata_piece_id,
@@ -1291,6 +1348,9 @@ impl PeerConnectionHandler for &'_ PeerHandler {
 
 impl PeerHandler {
     fn on_peer_died(self, error: Option<crate::Error>) -> crate::Result<()> {
+        if self.uploads.cancel_all() {
+            self.state.cancelled_uploads.store(true, Ordering::Release);
+        }
         let peers = &self.state.peers;
         let handle = self.addr;
         let mut pe = match peers.states.get_mut(&handle) {
@@ -1351,24 +1411,18 @@ impl PeerHandler {
                 );
                 // Prevent deadlocks.
                 drop(pe);
-                self.state.peers.drop_peer(handle);
+                peers.drop_peer_if(handle, |p| {
+                    Arc::ptr_eq(&p.stats.counters, &self.counters) && matches!(p.get_state(), PeerState::Queued)
+                });
                 return Ok(());
             }
         };
 
-        let _error = match error {
-            Some(e) => e,
-            None => {
-                trace!("peer died without errors, not re-queueing");
-                pe.value_mut().set_state(PeerState::NotNeeded, peers);
-                return Ok(());
-            }
-        };
+        if error.is_some() {
+            self.counters.errors.fetch_add(1, Ordering::Relaxed);
+        }
 
-        self.counters.errors.fetch_add(1, Ordering::Relaxed);
-
-        if self.state.is_finished_and_no_active_streams() {
-            debug!("torrent finished, not re-queueing");
+        if self.state.is_finished_and_no_active_streams() || (error.is_none() && self.incoming) {
             pe.value_mut().set_state(PeerState::NotNeeded, peers);
             return Ok(());
         }
@@ -1385,14 +1439,13 @@ impl PeerHandler {
         }
 
         let backoff = pe.value_mut().stats.backoff.next();
-
-        // Prevent deadlocks.
-        drop(pe);
-
         if let Some(dur) = backoff {
             if cfg!(feature = "_disable_reconnect_test") {
                 return Ok(());
             }
+            let retry = CancellationToken::new();
+            pe.value_mut().retry = Some(retry.clone().drop_guard());
+            drop(pe);
             self.state.clone().spawn(
                 debug_span!(
                     parent: self.state.shared.span.clone(),
@@ -1402,47 +1455,34 @@ impl PeerHandler {
                 ),
                 format!("[{}][addr={}]wait_for_peer", self.state.shared.id, handle),
                 async move {
-                    trace!("waiting to reconnect again");
-                    tokio::time::sleep(dur).await;
-                    trace!("finished waiting");
-                    let should_requeue = self
-                        .state
-                        .peers
-                        .with_peer_mut(handle, "dead_to_queued", |peer| {
-                            match peer.get_state() {
-                                PeerState::Dead => {
-                                    peer.set_state(PeerState::Queued, &self.state.peers);
-                                    true
-                                }
-                                // Peer reconnected (e.g. via incoming connection) while we were
-                                // waiting. No need to queue - it's already connected or queued.
-                                PeerState::Live(_)
-                                | PeerState::Connecting(_)
-                                | PeerState::Queued => {
-                                    trace!(
-                                        state = peer.get_state().name(),
-                                        "peer is no longer dead, skipping requeue"
-                                    );
-                                    false
-                                }
-                                // Don't need this peer anymore.
-                                PeerState::NotNeeded => false,
-                            }
-                        })
-                        .unwrap_or(false);
-                    if should_requeue {
-                        self.state
-                            .peer_queue_tx
-                            .send(handle)
-                            .ok()
-                            .ok_or(Error::TorrentIsNotLive)?;
-                    }
+                    let permit = tokio::select! {
+                        _ = retry.cancelled() => return Ok(()),
+                        permit = async {
+                            tokio::time::sleep(dur).await;
+                            tokio::time::timeout(Duration::from_secs(30), self.state.peer_queue_tx.reserve()).await
+                        } => permit,
+                    };
+                    let Ok(Ok(permit)) = permit else {
+                        self.state.peers.drop_peer_if(handle, |p| {
+                            !retry.is_cancelled() && matches!(p.get_state(), PeerState::Dead)
+                        });
+                        return Ok(());
+                    };
+                    self.state.peers.with_peer_mut(handle, "dead_to_queued", |peer| {
+                        if !retry.is_cancelled() && matches!(peer.get_state(), PeerState::Dead) {
+                            peer.set_state(PeerState::Queued, &self.state.peers);
+                            permit.send((handle, peer.stats.counters.clone()));
+                        }
+                    });
                     Ok::<_, Error>(())
                 },
             );
         } else {
+            drop(pe);
             debug!("dropping peer, backoff exhausted");
-            self.state.peers.drop_peer(handle);
+            peers.drop_peer_if(handle, |p| {
+                Arc::ptr_eq(&p.stats.counters, &self.counters) && matches!(p.get_state(), PeerState::Dead) && p.retry.is_none()
+            });
         };
         Ok(())
     }
@@ -1553,9 +1593,15 @@ impl PeerHandler {
             );
         }
 
-        self.state
-            .ratelimit_upload_tx
-            .send((self.tx.clone(), chunk_info))?;
+        let mut request = self.uploads.request(chunk_info.clone(), &self.state.upload_slots);
+        if request.is_none() && self.state.cancelled_uploads.swap(false, Ordering::AcqRel) {
+            self.state.pending_uploads.lock().retain(|(_, request)| !request.cancel.is_cancelled());
+            request = self.uploads.request(chunk_info, &self.state.upload_slots);
+        }
+        if let Some(request) = request {
+            self.state.pending_uploads.lock().push_back((self.tx.clone(), request));
+            self.state.upload_ready.notify_one();
+        }
         Ok(())
     }
 

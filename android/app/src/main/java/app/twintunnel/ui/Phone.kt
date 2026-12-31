@@ -36,7 +36,7 @@ fun WholePhone(store: Store, s: State, go: (Page) -> Unit) {
         TunnelVpn.lastError = null
         ctx.startService(Intent(ctx, TunnelVpn::class.java).setAction(TunnelVpn.START))
         store.launch {
-            for (i in 0 until 20) { if (TunnelVpn.running || TunnelVpn.lastError != null) break; delay(150) }
+            for (i in 0 until 110) { if (TunnelVpn.running || TunnelVpn.lastError != null) break; delay(150) }
             TunnelVpn.lastError?.let { store.toasts.error(it) }
             store.refresh()
             starting = false
@@ -75,10 +75,10 @@ fun WholePhone(store: Store, s: State, go: (Page) -> Unit) {
                         "Route the whole phone", enabled = s.systemOn || usable > 0,
                     )
                 }
-                if (usable == 0 && !s.systemOn) Tap(Modifier.padding(top = 12.dp), onClick = { go(Page.Networks) }) {
+                if (usable == 0 && !s.systemOn) Tap(Modifier.padding(top = 12.dp), tip = "Open network settings.", onClick = { go(Page.Networks) }) {
                     Txt("No network is up. Add or switch on a network first.", T.xs, color = C.amber)
                 }
-                s.systemError?.let { Txt(it, T.xs, Modifier.padding(top = 10.dp), color = C.bad) }
+                (TunnelVpn.lastError ?: s.systemError)?.let { Txt(it, T.xs, Modifier.padding(top = 10.dp), color = C.bad) }
             }
         }
         item {

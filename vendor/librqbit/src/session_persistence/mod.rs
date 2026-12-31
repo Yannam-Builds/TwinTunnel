@@ -36,6 +36,10 @@ impl SerializedTorrent {
     pub fn info_hash(&self) -> &Id20 {
         &self.info_hash
     }
+    pub(crate) fn matches_restore_folder(&self, folders: &[PathBuf]) -> bool {
+        !self.torrent_bytes.is_empty() && folders.contains(&self.output_folder)
+    }
+
     pub fn into_add_torrent(self) -> anyhow::Result<(AddTorrent<'static>, AddTorrentOptions)> {
         let add_torrent = if !self.torrent_bytes.is_empty() {
             AddTorrent::TorrentFileBytes(self.torrent_bytes)

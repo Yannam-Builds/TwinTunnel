@@ -52,4 +52,55 @@ async fn measures_every_network() {
         assert!(l["down"].as_u64().unwrap() > 100_000, "download measured: {l}");
         assert!(l["up"].as_u64().unwrap() > 100_000, "upload measured: {l}");
     }
+
+    // weights from the result: a preview first, nothing changes until it's applied
+    let before: Vec<f64> = app.call("state", json!({})).await.unwrap()["links"].as_array().unwrap().iter().map(|l| l["weight"].as_f64().unwrap()).collect();
+    let preview = app.call("speedtest_weights", json!({})).await.unwrap();
+    eprintln!("proposed weights: {preview}");
+    assert_eq!(preview.as_array().unwrap().len(), 2);
+    for r in preview.as_array().unwrap() {
+        let w = r["proposed"].as_f64().unwrap();
+        assert!((0.25..=4.0).contains(&w) && (w * 4.0).fract() == 0.0, "{r}");
+    }
+    let after_preview: Vec<f64> = app.call("state", json!({})).await.unwrap()["links"].as_array().unwrap().iter().map(|l| l["weight"].as_f64().unwrap()).collect();
+    assert_eq!(before, after_preview, "a preview changes nothing");
+    let mut weights = serde_json::Map::new();
+    for r in preview.as_array().unwrap() {
+        weights.insert(r["id"].as_str().unwrap().into(), r["proposed"].clone());
+    }
+    app.call("apply_weights", json!({ "weights": weights })).await.unwrap();
+    let applied: Vec<f64> = app.call("state", json!({})).await.unwrap()["links"].as_array().unwrap().iter().map(|l| l["weight"].as_f64().unwrap()).collect();
+    let want: Vec<f64> = preview.as_array().unwrap().iter().map(|r| r["proposed"].as_f64().unwrap()).collect();
+    assert_eq!(applied, want);
+
+    // one network only, stopped part-way: it ends at once and says so
+    let one = st["links"][0]["id"].as_str().unwrap().to_string();
+    app.call("speedtest_start", json!({ "id": one })).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let t = std::time::Instant::now();
+    app.call("speedtest_stop", json!({})).await.unwrap();
+    let st = loop {
+        let st = app.call("speedtest_status", json!({})).await.unwrap();
+        if st["running"] == false {
+            break st;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(t.elapsed() < Duration::from_secs(2), "stops promptly");
+    assert_eq!(st["cancelled"], true);
+    assert_eq!(st["links"].as_array().unwrap().len(), 1);
+    assert!(app.call("speedtest_weights", json!({})).await.unwrap().as_array().unwrap().is_empty(), "one network: nothing to compare");
+
+    // a server that isn't there: the test fails clearly instead of reporting 0
+    unsafe { std::env::set_var("TT_SPEEDTEST_BASE", "http://10.9.9.9:81") };
+    app.call("speedtest_start", json!({})).await.unwrap();
+    let st = loop {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let st = app.call("speedtest_status", json!({})).await.unwrap();
+        if st["running"] == false {
+            break st;
+        }
+    };
+    assert!(st["error"].is_string(), "{st}");
+    assert!(st["links"].as_array().unwrap().iter().all(|l| l["error"].is_string()));
 }

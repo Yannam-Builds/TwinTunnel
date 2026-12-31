@@ -1,4 +1,4 @@
-name: Desktop CI
+name: App CI
 
 on:
   push:
@@ -33,7 +33,49 @@ jobs:
           npm run build
       - name: Check desktop app
         run: cargo check --locked -p twintunnel
+      - name: Test desktop shell
+        run: cargo test --locked -p twintunnel --bin twintunnel
+      - name: Smoke-test Windows UI
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --locked -p twintunnel --bin twintunnel-ui-mcp --features ui-mcp
+          node scripts/ui-test/mcp-smoke.mjs target/debug/twintunnel-ui-mcp.exe
       - name: Test core
         run: cargo test --locked -p ttcore --lib
-      - name: Build browser extensions
-        run: python extension/build.py
+      - name: Test restart and extension handoff
+        run: |
+          cargo test --locked -p ttcore --test desktop_release_offline
+          node --test extension/tests/regressions.test.cjs extension/tests/privacy-handoff.test.mjs
+          python scripts/test_package_release.py
+          python extension/build.py
+      - name: Check Windows advisories and test packaging
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo install cargo-audit --locked --version 0.23.0
+          if ($LASTEXITCODE) { exit 1 }
+          cargo audit --target-os windows --target-arch x86_64
+          if ($LASTEXITCODE) { exit 1 }
+          cargo build --locked --release -p twintunnel --bin twintunnel
+          if ($LASTEXITCODE) { exit 1 }
+          $env:PATH += ";${env:ProgramFiles(x86)}\NSIS"
+          $flavor = if (Test-Path search/src/providers/mod.rs) { @('--personal') } else { @() }
+          python scripts/package-release.py windows target/release/twintunnel.exe release-assets --test-only @flavor
+
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android tools
+        run: |
+          sdkmanager "platforms;android-34" "ndk;27.2.12479018"
+          rustup target add aarch64-linux-android
+      - name: Compile Android
+        run: |
+          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" bash android/build-rust.sh
+          cd android
+          bash ./gradlew :app:assembleDebug

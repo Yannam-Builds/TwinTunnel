@@ -3,14 +3,13 @@ use std::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Instant,
 };
 
 use anyhow::Context;
 
 use rand::{RngExt, seq::IteratorRandom};
 use size_format::SizeFormatterBinary as SF;
-use tracing::{info, trace, warn};
+use tracing::{info, warn};
 
 use crate::{
     api::TorrentIdOrHash,
@@ -77,6 +76,10 @@ impl TorrentStateInitializing {
         self.check_running
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
+    }
+
+    pub(crate) fn is_check_running(&self) -> bool {
+        self.check_running.load(Ordering::Acquire)
     }
 
     pub(crate) fn finish_check(&self) {
@@ -154,7 +157,8 @@ impl TorrentStateInitializing {
                     })
                     .enumerate()
                 {
-                    if fo.check_piece(piece_id).is_err() {
+                    if self.is_pause_requested() { return false; }
+                    if !matches!(fo.check_piece(piece_id), Ok(true)) {
                         return true;
                     }
 
@@ -187,6 +191,11 @@ impl TorrentStateInitializing {
     }
 
     pub async fn check(&self) -> anyhow::Result<TorrentStatePaused> {
+        // TwinTunnel patch: an unplugged drive isn't an empty one: keep what we know about it
+        let folder = &self.shared.options.output_folder;
+        if folder.ancestors().last().is_some_and(|drive| !drive.as_os_str().is_empty() && !drive.exists()) {
+            anyhow::bail!("The drive of {} isn't connected", folder.display());
+        }
         let id: TorrentIdOrHash = self.shared.info_hash.into();
         let bitv_factory = self
             .shared
@@ -195,6 +204,7 @@ impl TorrentStateInitializing {
             .context("session is dead")?
             .bitv_factory
             .clone();
+        self.checked_bytes.store(0, Ordering::Relaxed);
         let have_pieces = if self.previously_errored {
             if let Err(e) = bitv_factory.clear(id).await {
                 warn!(id=?self.shared.id, info_hash = ?self.shared.info_hash, error=?e, "error clearing bitfield");
@@ -208,6 +218,7 @@ impl TorrentStateInitializing {
         };
 
         let have_pieces = self.validate_fastresume(&*bitv_factory, have_pieces).await;
+        anyhow::ensure!(!self.is_pause_requested(), "initial check paused");
 
         let have_pieces = match have_pieces {
             Some(h) => h,
@@ -256,41 +267,6 @@ impl TorrentStateInitializing {
             SF::new(hns.needed_bytes),
             SF::new(hns.selected_bytes)
         );
-
-        // Ensure file lengths are correct, and reopen read-only.
-        self.shared
-            .spawner
-            .block_in_place_with_semaphore(|| {
-                for (idx, fi) in self.metadata.file_infos.iter().enumerate() {
-                    if self
-                        .only_files
-                        .as_ref()
-                        .map(|v| v.contains(&idx))
-                        .unwrap_or(true)
-                    {
-                        let now = Instant::now();
-                        if fi.attrs.padding {
-                            continue;
-                        }
-                        if let Err(err) = self.files.ensure_file_length(idx, fi.len) {
-                            warn!(
-                                id=?self.shared.id, info_hash = ?self.shared.info_hash,
-                                "Error setting length for file {:?} to {}: {:#?}",
-                                fi.relative_filename, fi.len, err
-                            );
-                        } else {
-                            trace!(
-                                "Set length for file {:?} to {} in {:?}",
-                                fi.relative_filename,
-                                SF::new(fi.len),
-                                now.elapsed()
-                            );
-                        }
-                    }
-                }
-                Ok::<_, anyhow::Error>(())
-            })
-            .await?;
 
         let paused = TorrentStatePaused {
             shared: self.shared.clone(),

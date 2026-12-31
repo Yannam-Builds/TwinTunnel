@@ -18,6 +18,11 @@
       </div>
     </header>
 
+    <div class="notice" id="trouble" role="alert" hidden>
+      <span id="trouble-text"></span>
+      <button type="button" id="dismiss" title="Hide this message. It doesn’t change any download.">Dismiss</button>
+    </div>
+
     <div class="notice" id="access" hidden>
       <span>TwinTunnel needs access to websites to send your sign-in with each download.</span>
       <button type="button" class="primary" id="grant" title="Your browser asks you to confirm. The sign-in only goes to the app on this PC.">Allow access</button>
@@ -29,7 +34,12 @@
       <button type="button" id="open-app" title="Starts the TwinTunnel app. Your browser may ask once whether to allow it.">Open TwinTunnel</button>
     </div>
 
-    <label class="row" for="capture" title="On: downloads from this browser go to TwinTunnel and use all your networks. Off: the browser keeps them.">
+    <div class="notice" id="pairing" hidden>
+      <span>Pair with TwinTunnel to send downloads.</span>
+      <button type="button" class="primary" id="open-pairing" title="Open extension options to start pairing.">Pair with TwinTunnel</button>
+    </div>
+
+    <label class="row" for="capture" title="On: downloads from this browser go to TwinTunnel, with the site’s cookies and referrer, and use all your networks. Off: the browser keeps them.">
       <span class="grow">
         <span class="title">Capture downloads</span>
         <span class="muted" id="capture-hint"></span>
@@ -47,7 +57,7 @@
 
     <footer>
       <span>Right-click a link › Download with TwinTunnel</span>
-      <button type="button" class="ghost" id="options" title="Excluded sites and the small-file limit">Options</button>
+      <button type="button" class="ghost" id="options" title="Pairing, what is shared, excluded sites and the small-file limit">Options</button>
     </footer>
     <script src="common.js"></script>
     <script src="popup.js"></script>

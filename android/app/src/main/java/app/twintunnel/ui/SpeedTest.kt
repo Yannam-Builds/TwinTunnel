@@ -36,9 +36,12 @@ import org.json.JSONObject
 data class StLink(
     val id: String, val name: String, val color: androidx.compose.ui.graphics.Color, val provider: String, val vpn: Boolean,
     val ping: Long?, val down: Long, val up: Long, val downBytes: Long, val upBytes: Long, val error: String?,
+    val downError: String?, val upError: String?,
 )
 
-data class StStatus(val phase: String, val running: Boolean, val progress: Float, val links: List<StLink>, val samples: List<Long>, val finished: Boolean, val error: String?)
+data class StStatus(val phase: String, val running: Boolean, val progress: Float, val links: List<StLink>, val samples: List<Long>, val finished: Boolean, val error: String?, val cancelled: Boolean)
+
+data class Weight(val id: String, val name: String, val current: Double, val proposed: Double)
 
 private fun parse(o: JSONObject): StStatus {
     val ls = o.optJSONArray("links")
@@ -50,10 +53,11 @@ private fun parse(o: JSONObject): StStatus {
                 l.optString("id"), l.optString("name"), hex(l.optString("color")), l.optString("provider"), l.optBoolean("vpn"),
                 if (l.isNull("pingMs")) null else l.optLong("pingMs"), l.optLong("down"), l.optLong("up"),
                 l.optLong("downBytes"), l.optLong("upBytes"), if (l.isNull("error")) null else l.optString("error"),
+                if (l.isNull("downError")) null else l.optString("downError"), if (l.isNull("upError")) null else l.optString("upError"),
             )
         },
         samples = o.optJSONArray("samples")?.let { a -> List(a.length()) { a.optLong(it) } } ?: emptyList(),
-        finished = !o.isNull("finishedAt"), error = if (o.isNull("error")) null else o.optString("error"),
+        finished = !o.isNull("finishedAt"), error = if (o.isNull("error")) null else o.optString("error"), cancelled = o.optBoolean("cancelled"),
     )
 }
 
@@ -84,17 +88,30 @@ fun SpeedTestCard(store: Store, s: State) {
     val running = t?.running == true
     val usable = s.links.count { it.usable }
     val progress by animateFloatAsState(t?.progress ?: 0f, tween(250), label = "progress")
+    var weights by remember { mutableStateOf<List<Weight>?>(null) }
+    val start = { id: String? -> store.act(then = { poll++ }) { Engine.call("speedtest_start", if (id != null) args("id" to id) else JSONObject()) } }
+    val canWeigh = t != null && t.finished && !running && !t.cancelled && t.links.count { it.error == null && it.downError == null && it.down > 0 } >= 2
 
     Card(padding = 0.dp) {
         if (running) Bar(progress, C.fg, height = 2.dp)
         Column(Modifier.padding(start = 18.dp, end = 18.dp, top = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Ico(R.drawable.ic_gauge); Spacer(Modifier.width(8.dp)); Txt("Speed test", T.h2, Modifier.weight(1f))
-                Button(
-                    if (running) "Testing…" else if (t?.finished == true) "Run again" else "Start",
-                    { store.act(then = { poll++ }) { Engine.call("speedtest_start") } },
-                    variant = V.Primary, small = true, busy = running, enabled = usable > 0,
-                    tip = if (usable == 0) "No network is up yet." else "Measures latency, then download and upload, on every network at once, each through its own tunnel. Takes about 20 seconds.",
+                if (canWeigh) IconBtn(
+                    R.drawable.ic_scale,
+                    "Use these speeds: give each network a share of new connections that matches its measured download speed. You'll see the change before anything is applied.",
+                    {
+                        store.act(then = { v ->
+                            val a = v as org.json.JSONArray
+                            weights = List(a.length()) { i -> a.getJSONObject(i).let { Weight(it.optString("id"), it.optString("name"), it.optDouble("current"), it.optDouble("proposed")) } }
+                        }) { Engine.call("speedtest_weights") }
+                    },
+                )
+                if (running) Button("Stop", { store.act { Engine.call("speedtest_stop") } }, small = true, icon = R.drawable.ic_square, tip = "Stop the test now. What was measured so far stays on screen.")
+                else Button(
+                    if (t?.finished == true) "Run again" else "Start", { start(null) },
+                    variant = V.Primary, small = true, enabled = usable > 0,
+                    tip = if (usable == 0) "No network is up yet." else "Measures latency, then download and upload, on every network at once, each through its own tunnel. Takes about 20 seconds and uses data on each network. Backup networks on standby are skipped.",
                 )
             }
 
@@ -136,18 +153,20 @@ fun SpeedTestCard(store: Store, s: State) {
         if (t != null && t.links.isNotEmpty()) Column(Modifier.padding(horizontal = 18.dp).padding(bottom = 16.dp)) {
             val showUp = t.phase == "upload"
             val total = t.links.sumOf { if (showUp) it.up else it.down }.coerceAtLeast(1)
-            for (l in t.links) Tip(
-                if (l.error != null) "${l.name}: ${l.error}" else "${l.name}: ${mbps(l.down)} Mbps down, ${mbps(l.up)} Mbps up${l.ping?.let { ", $it ms" } ?: ""}, through ${if (l.vpn) l.provider else "no VPN"}.",
+            for (l in t.links) Tap(
                 Modifier.padding(top = 12.dp),
-            ) {
+                tip = (if (l.error != null) "${l.name}: ${l.error}" else "${l.name}: ${l.downError?.let { "download failed ($it)" } ?: "${mbps(l.down)} Mbps down"}, ${l.upError?.let { "upload failed ($it)" } ?: "${mbps(l.up)} Mbps up"}${l.ping?.let { ", $it ms" } ?: ""}, through ${if (l.vpn) l.provider else "no VPN"}.") +
+                    if (running) "" else " Tap to test only this network.",
+                onClick = if (running) null else ({ start(l.id) }),
+            ) { _ ->
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Dot(l.color)
                         Txt(l.name, T.sm, Modifier.weight(1f).padding(start = 10.dp), maxLines = 1)
                         if (l.error != null) Txt("didn't connect", T.xs, color = C.bad)
                         else {
-                            Txt("↓ ${mbps(l.down)}", T.num(12.sp, color = if (!showUp) C.fg else C.muted))
-                            Txt("  ↑ ${if (t.phase == "download" || t.phase == "ping") "–" else mbps(l.up)}", T.num(12.sp, color = if (showUp) C.fg else C.muted))
+                            Txt("↓ ${if (l.downError != null) "failed" else mbps(l.down)}", T.num(12.sp, color = if (l.downError != null) C.bad else if (!showUp) C.fg else C.muted))
+                            Txt("  ↑ ${if (l.upError != null) "failed" else if (t.phase == "download" || t.phase == "ping") "–" else mbps(l.up)}", T.num(12.sp, color = if (l.upError != null) C.bad else if (showUp) C.fg else C.muted))
                             Txt("  ${l.ping?.let { "${it}ms" } ?: "–"}", T.num(12.sp, color = C.faint))
                         }
                     }
@@ -155,10 +174,32 @@ fun SpeedTestCard(store: Store, s: State) {
                 }
             }
             t.error?.let { Txt(it, T.xs, Modifier.padding(top = 10.dp), color = C.bad) }
+            if (t.cancelled && !running) Txt("Stopped before the end: these are partial numbers.", T.xs, Modifier.padding(top = 10.dp))
             if (s.links.any { it.adapterKind == "phone" } && !running) Txt(
                 "Each run moves tens of megabytes; on mobile data that counts against your plan.", T.tiny, Modifier.padding(top = 12.dp),
             )
         }
+    }
+    weights?.let { WeightsSheet(store, it) { weights = null } }
+}
+
+@Composable
+private fun WeightsSheet(store: Store, rows: List<Weight>, onClose: () -> Unit) {
+    val changed = rows.any { it.current != it.proposed }
+    val fmt = { w: Double -> if (w == Math.floor(w)) "${w.toLong()}×" else "$w×" }
+    Sheet(onClose, "Use the measured speeds", "Each network's share of new connections, set from its download speed in this test. Nothing changes until you apply it; you can still set shares by hand afterwards.") {
+        for (r in rows) Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Txt(r.name, T.sm, Modifier.weight(1f), maxLines = 1)
+            Txt("${fmt(r.current)}  →  ${fmt(r.proposed)}", T.num(13.sp, color = if (r.current != r.proposed) C.fg else C.muted))
+        }
+        Button(
+            "Apply", {
+                val w = JSONObject().apply { for (r in rows) put(r.id, r.proposed) }
+                store.act("Shares updated", then = { onClose() }) { Engine.call("apply_weights", args("weights" to w)) }
+            },
+            Modifier.fillMaxWidth().padding(top = 16.dp), V.Primary, enabled = changed,
+            tip = if (changed) "Set these shares now." else "The shares already match the measured speeds.",
+        )
     }
 }
 

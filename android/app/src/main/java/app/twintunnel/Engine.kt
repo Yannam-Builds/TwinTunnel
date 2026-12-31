@@ -43,6 +43,14 @@ object Engine {
     private fun firstRunDownloadDir(context: Context) {
         val prefs = Prefs(context)
         if (prefs.downloadDirSet) return
+        val settings = runCatching { (callBlocking("state") as JSONObject).optJSONObject("settings") }.getOrNull()
+        if (settings?.optBoolean("downloadDirConfigured") == true) {
+            val saved = File(settings.optString("downloadDir"))
+            if (saved.isAbsolute && writable(saved)) {
+                prefs.downloadDirSet = true
+                return
+            }
+        }
         val shared = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "TwinTunnel")
         val dir = if (writable(shared)) shared else context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: File(context.filesDir, "downloads")
         runCatching { callBlocking("set_download_dir", JSONObject().put("dir", dir.absolutePath)) }
@@ -51,9 +59,7 @@ object Engine {
 
     fun writable(dir: File): Boolean = runCatching {
         dir.mkdirs()
-        val probe = File(dir, ".twintunnel-probe")
-        probe.writeText("")
-        probe.delete()
+        File.createTempFile(".twintunnel-", ".probe", dir).delete()
     }.getOrDefault(false)
 }
 

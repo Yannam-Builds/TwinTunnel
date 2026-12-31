@@ -13,7 +13,20 @@ data class Link(
     val state: String, val detail: String?, val usable: Boolean,
     val active: Long, val total: Long, val down: Long, val up: Long, val downTotal: Long,
     val endpoint: String?, val handshakeAgeSec: Long?,
+    val backup: Boolean, val downMbps: Double?, val upMbps: Double?, val hotspot: Boolean, val budget: Budget?,
+    val healthTarget: String?,
 )
+
+/** The data limit of the connection a network is on (shared by every network on it). */
+data class Budget(
+    val used: Long, val limit: Long?, val resetDay: Int, val nextReset: Long,
+    val blocked: Boolean, val broken: Boolean, val shared: Int, val mobile: Boolean,
+)
+
+/** A site rule: `route` is "same" or a network id; `fallback` lets other networks carry it meanwhile. */
+data class Rule(val id: String, val host: String, val route: String, val fallback: Boolean)
+
+data class Window(val enabled: Boolean, val days: List<Boolean>, val start: Int, val end: Int)
 
 data class Adapter(val name: String, val description: String, val ipv4: String, val kind: String, val used: Boolean)
 
@@ -23,14 +36,17 @@ data class Sample(val down: Map<String, Long>)
 
 data class Settings(
     val listen: String, val allowDirect: Boolean, val downloadDir: String, val systemWide: Boolean,
+    val downloadFree: Long? = null,
     val torrentDownLimit: Long, val torrentUpLimit: Long, val maxActiveTorrents: Int, val seedRatio: Double?,
+    val maxActiveHttp: Int, val schedule: Window, val slowMode: Boolean, val slowLimit: Long, val protectRealtime: Boolean,
 )
 
 data class Download(
     val id: String, val kind: String, val name: String, val source: String, val dir: String, val status: String,
     val error: String?, val total: Long?, val done: Long, val rate: Long, val peers: Long, val etaSec: Long?,
     val perLink: Map<String, Long>, val ranges: Boolean, val upRate: Long, val uploaded: Long, val ratio: Double,
-    val downLimit: Long, val upLimit: Long, val ratioLimit: Double?, val queuePos: Long?,
+    val downLimit: Long, val upLimit: Long, val ratioLimit: Double?, val queuePos: Long?, val hold: String? = null,
+    val wait: String?, val retryIn: Long?, val attempts: Int, val needsLink: Boolean, val sha256: String?,
 ) {
     val torrent get() = kind == "torrent"
 }
@@ -38,6 +54,8 @@ data class Download(
 data class State(
     val links: List<Link>, val adapters: List<Adapter>, val settings: Settings, val events: List<Event>,
     val history: List<Sample>, val systemOn: Boolean, val systemError: String?, val downloads: List<Download>,
+    val backupInUse: Boolean, val rules: List<Rule>, val proxyError: String? = null,
+    val restartRequired: Boolean = false, val restoreNeedsRetry: Boolean = false,
 )
 
 data class TFile(val index: Int, val path: String, val size: Long, val done: Long, val priority: Int)
@@ -46,6 +64,7 @@ data class Tracker(val url: String, val status: String, val peers: Long?, val vi
 data class Detail(
     val files: List<TFile>, val peers: List<Peer>, val trackers: List<Tracker>,
     val pieces: List<Float>?, val pieceCount: Long, val pieceSize: Long?, val infoHash: String?,
+    val freeSpace: Long? = null,
 )
 
 private fun JSONObject.str(k: String): String? = if (isNull(k)) null else optString(k)
@@ -72,6 +91,15 @@ fun parseState(o: JSONObject): State {
                 state = st?.optString("kind") ?: "error", detail = st?.str("detail"), usable = l.optBoolean("usable"),
                 active = l.optLong("active"), total = l.optLong("total"), down = l.optLong("down"), up = l.optLong("up"),
                 downTotal = l.optLong("downTotal"), endpoint = l.str("endpoint"), handshakeAgeSec = l.long("handshakeAgeSec"),
+                backup = l.optString("priority") == "backup", downMbps = l.dbl("downMbps"), upMbps = l.dbl("upMbps"),
+                hotspot = l.optBoolean("hotspot"),
+                healthTarget = if (l.isNull("healthTarget")) null else l.optString("healthTarget"),
+                budget = l.optJSONObject("budget")?.let { b ->
+                    Budget(
+                        used = b.optLong("used"), limit = b.long("limit"), resetDay = b.optInt("resetDay", 1), nextReset = b.optLong("nextReset"),
+                        blocked = b.optBoolean("blocked"), broken = b.optBoolean("broken"), shared = b.optInt("shared", 1), mobile = b.optBoolean("mobile"),
+                    )
+                },
             )
         },
         adapters = o.optJSONArray("adapters").map { a ->
@@ -79,13 +107,24 @@ fun parseState(o: JSONObject): State {
         },
         settings = Settings(
             listen = s.optString("listen"), allowDirect = s.optBoolean("allowDirect"), downloadDir = s.optString("downloadDir"),
+            downloadFree = if (s.isNull("downloadFree") || !s.has("downloadFree")) null else s.optLong("downloadFree"),
             systemWide = s.optBoolean("systemWide"), torrentDownLimit = s.optLong("torrentDownLimit"),
             torrentUpLimit = s.optLong("torrentUpLimit"), maxActiveTorrents = s.optInt("maxActiveTorrents", 3),
             seedRatio = s.dbl("seedRatio"),
+            maxActiveHttp = s.optInt("maxActiveHttp", 3),
+            schedule = s.optJSONObject("schedule").let { w ->
+                Window(
+                    enabled = w?.optBoolean("enabled") ?: false,
+                    days = w?.optJSONArray("days")?.let { a -> List(7) { a.optBoolean(it, true) } } ?: List(7) { true },
+                    start = w?.optInt("start") ?: 0, end = w?.optInt("end") ?: 0,
+                )
+            },
+            slowMode = s.optBoolean("slowMode"), slowLimit = s.optLong("slowLimit", 1_000_000), protectRealtime = s.optBoolean("protectRealtime"),
         ),
         events = o.optJSONArray("events").map { Event(it.optLong("id"), it.optString("kind"), it.optString("msg"), it.optLong("at")) },
         history = o.optJSONArray("history").map { Sample(it.optJSONObject("down").longs()) },
         systemOn = sys?.optBoolean("on") ?: false,
+        proxyError = o.str("proxyError"),
         systemError = sys?.str("error"),
         downloads = o.optJSONArray("downloads").map { d ->
             Download(
@@ -95,6 +134,19 @@ fun parseState(o: JSONObject): State {
                 perLink = d.optJSONObject("per_link").longs(), ranges = d.optBoolean("ranges"), upRate = d.optLong("up_rate"),
                 uploaded = d.optLong("uploaded"), ratio = d.optDouble("ratio", 0.0), downLimit = d.optLong("down_limit"),
                 upLimit = d.optLong("up_limit"), ratioLimit = d.dbl("ratio_limit"), queuePos = d.long("queue_pos"),
+                hold = d.str("hold"), wait = d.str("wait"), retryIn = d.long("retry_in"), attempts = d.optInt("attempts"),
+                needsLink = d.optBoolean("needs_link"), sha256 = d.str("sha256"),
+            )
+        },
+        backupInUse = o.optBoolean("backupInUse"),
+        restartRequired = o.optBoolean("restartRequired"),
+        restoreNeedsRetry = o.optBoolean("restoreNeedsRetry"),
+        rules = o.optJSONArray("rules").map { r ->
+            val route = r.optJSONObject("route")
+            Rule(
+                id = r.optString("id"), host = r.optString("host"),
+                route = if (route?.optString("kind") == "link") route.optString("id") else "same",
+                fallback = route?.optBoolean("fallback") ?: false,
             )
         },
     )
@@ -107,7 +159,7 @@ fun parseDetail(o: JSONObject): Detail {
         peers = o.optJSONArray("peers").map { Peer(it.optString("addr"), it.str("client"), it.optLong("downloaded"), it.optLong("down"), it.optLong("up"), it.str("via")) },
         trackers = o.optJSONArray("trackers").map { Tracker(it.optString("url"), it.optString("status"), it.long("peers"), it.str("via")) },
         pieces = if (pieces == null || o.isNull("pieces")) null else List(pieces.length()) { pieces.optDouble(it).toFloat() },
-        pieceCount = o.optLong("pieceCount"), pieceSize = o.long("pieceSize"), infoHash = o.str("infoHash"),
+        pieceCount = o.optLong("pieceCount"), pieceSize = o.long("pieceSize"), infoHash = o.str("infoHash"), freeSpace = o.long("freeSpace"),
     )
 }
 
@@ -127,6 +179,14 @@ fun bytes(b: Long): String = when {
     b >= 1L shl 10 -> "${b / 1024} KB"
     else -> "$b B"
 }
+
+/** Decimal gigabytes, as carriers count data. */
+fun gb(b: Long): String {
+    val g = b / 1e9
+    return String.format(if (g >= 100) "%.0f" else if (g >= 10) "%.1f" else "%.2f", g)
+}
+
+fun dateShort(ms: Long): String = java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(ms))
 
 fun duration(s: Long): String = when {
     s < 60 -> "${s}s"

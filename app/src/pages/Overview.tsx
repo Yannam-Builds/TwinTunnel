@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowDownToLine, ArrowUp, CheckCircle2, Circle, Monitor, Network, Plus } from 'lucide-react'
+import { ArrowDownToLine, CheckCircle2, Circle, Monitor } from 'lucide-react'
 import type { Page } from '../App'
 import { rate } from '../lib/api'
 import { useStore } from '../lib/store'
@@ -29,7 +29,7 @@ export function Overview({ go }: { go: (p: Page) => void }) {
 
   return (
     <>
-      <PageHeader title="Overview" sub="Everything at a glance. Each network keeps its own VPN tunnel, and new connections go to whichever one is least busy." />
+      <PageHeader title="Overview" />
 
       {!setupDone && (
         <Card className="mb-6 p-5">
@@ -50,66 +50,65 @@ export function Overview({ go }: { go: (p: Page) => void }) {
       )}
 
       <Card className="overflow-hidden">
-        <div className="flex flex-wrap items-end gap-x-10 gap-y-4 px-6 pt-6">
-          <Tip content="Download speed of everything going through TwinTunnel, all networks added together.">
-            <div>
-              <div className="flex items-center gap-1.5 text-xs text-faint"><ArrowDown className="size-3.5" /> Combined download</div>
-              <div className="mt-1 flex items-baseline gap-2">
-                <span className="num text-5xl font-medium">{d.v}</span>
-                <span className="text-sm text-muted">{d.u}</span>
-              </div>
-            </div>
-          </Tip>
-          <Metric icon={<ArrowUp className="size-3.5" />} label="Upload" value={u.v} unit={u.u} tip="Upload speed, all networks together." />
+        <div className="grid grid-cols-2 gap-4 px-5 py-5 sm:grid-cols-[1.4fr_1fr_1fr_1fr]">
+          <Metric primary label="Combined download" value={d.v} unit={d.u} tip="Download speed of everything going through TwinTunnel, all networks added together." />
+          <Metric label="Upload" value={u.v} unit={u.u} tip="Upload speed, all networks together." />
           <Metric label="Connections" value={String(conns)} unit="open" tip="Connections open right now. Each one goes over a single network; many connections are what get spread out." />
           <Metric label="Networks" value={`${usable.length}/${links.length}`} unit="up" tip="Networks that can carry traffic right now, out of all you've added." />
-          <div className="ml-auto hidden flex-wrap items-center gap-3 pb-1 md:flex">
-            {links.map((l) => (
-              <span key={l.id} className="flex items-center gap-1.5 text-xs text-muted">
-                <span className="size-2 rounded-full" style={{ background: l.color }} />
-                {l.name}
-              </span>
-            ))}
+        </div>
+        <section className="border-t border-line px-5 py-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+            <h2 className="text-sm font-semibold">Download history</h2>
+            <span className="text-xs text-muted">Last 2 minutes</span>
           </div>
-        </div>
-        <div className="relative mt-4">
-          <SpeedChart history={s.history} links={links} />
-          {down + up === 0 && (
-            <div className="pointer-events-none absolute inset-0 grid place-items-center text-xs text-faint">
-              {usable.length ? 'Nothing is downloading right now' : 'Add a network to get started'}
-            </div>
+          <div className="relative">
+            <SpeedChart history={s.history} links={links} />
+            {down + up === 0 && (
+              <div className="pointer-events-none absolute inset-0 grid place-items-center px-3 text-center text-xs text-muted">
+                {usable.length ? 'Nothing is downloading right now' : 'Add a network to get started'}
+              </div>
+            )}
+          </div>
+          {links.length > 0 && (
+            <ul aria-label="Chart key" className="mt-3 flex flex-wrap gap-x-4 gap-y-2">
+              {links.map(l => (
+                <li key={l.id} className="flex min-w-0 items-center gap-1.5 text-xs text-muted">
+                  <span className="size-2 shrink-0 rounded-sm" style={{ background: l.color }} />
+                  <span className="truncate" title={l.name}>{l.name}</span>
+                </li>
+              ))}
+            </ul>
           )}
-        </div>
+        </section>
       </Card>
 
-      <div className="mt-6 grid items-start gap-6 lg:grid-cols-[1fr_340px]">
-        <Card className="p-5">
+      <div className="mt-6 grid items-start gap-5 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
+        <Card className="min-w-0 p-5">
           <div className="mb-3 flex items-center justify-between">
-            <h2 className="flex items-center gap-2 text-sm font-semibold tracking-tight"><Network className="size-4 text-muted" /> Networks</h2>
-            <Button size="sm" variant="ghost" onClick={() => go('networks')} tip="Add, pause or change networks."><Plus className="size-4" />Manage</Button>
+            <h2 className="text-sm font-semibold tracking-tight">Networks</h2>
+            <Button size="sm" variant="ghost" onClick={() => go('networks')} tip="Add, pause or change networks.">Manage</Button>
           </div>
           {links.length === 0 ? (
             <p className="py-6 text-center text-sm text-faint">No networks yet.</p>
           ) : (
-            <div className="space-y-3">
+            <ul className="divide-y divide-line">
               {links.map((l) => {
                 const share = down > 0 ? l.down / down : 0
                 const r = rate(l.down)
                 return (
-                  <Tip key={l.id} content={stateText(l)} side="top">
-                    <div className="flex items-center gap-3">
+                  <Tip key={l.id} content={<>{stateText(l)}<span className="block">{Math.round(share * 100)}% of current download speed.</span></>} side="top">
+                    <li className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 py-2">
                       <StateDot link={l} />
-                      <span className="w-40 truncate text-sm">{l.name}</span>
-                      <span className="w-28 truncate text-xs text-faint">{l.vpn ? l.provider : 'No VPN'}</span>
-                      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/[0.06]">
-                        <div className="h-full rounded-full transition-[width] duration-700 ease-out" style={{ width: `${share * 100}%`, background: l.color }} />
+                      <div className="grid min-w-0 gap-x-3 gap-y-0.5 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] sm:items-baseline">
+                        <span className="truncate text-sm" title={l.name}>{l.name}</span>
+                        <span className="truncate text-xs text-muted">{l.vpn ? l.provider : 'No VPN'}</span>
                       </div>
                       <span className="num w-20 text-right text-xs text-muted">{r.v} {r.u}</span>
-                    </div>
+                    </li>
                   </Tip>
                 )
               })}
-            </div>
+            </ul>
           )}
           {vpnCount === 0 && links.length > 0 && (
             <p className="mt-4 rounded-lg bg-amber-400/10 px-3 py-2 text-xs text-amber-200 ring-1 ring-inset ring-amber-400/20">None of your networks has a VPN tunnel, so traffic leaves with your real IP address.</p>
@@ -118,9 +117,9 @@ export function Overview({ go }: { go: (p: Page) => void }) {
 
         <Card className="p-5">
           <h2 className="text-sm font-semibold tracking-tight">Recent activity</h2>
-          <ul className="mt-3 space-y-2.5">
+          <ul className="mt-3 divide-y divide-line">
             {s.events.slice(-7).reverse().map((ev) => (
-              <li key={ev.id} className="flex gap-2.5 text-xs leading-relaxed">
+              <li key={ev.id} className="flex gap-2.5 py-2 text-xs leading-relaxed">
                 <span className={cn('mt-1.5 size-1.5 shrink-0 rounded-full', ev.kind === 'up' ? 'bg-ok' : ev.kind === 'info' ? 'bg-faint' : 'bg-bad')} />
                 <span className="text-muted">{ev.msg}</span>
                 <span className="num ml-auto shrink-0 text-faint">{new Date(ev.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
@@ -128,9 +127,9 @@ export function Overview({ go }: { go: (p: Page) => void }) {
             ))}
             {s.events.length === 0 && <li className="text-xs text-faint">Nothing yet.</li>}
           </ul>
-          <div className="mt-5 flex gap-2">
-            <Button size="sm" onClick={() => go('downloads')} tip="Paste a link or magnet, or open a .torrent file."><ArrowDownToLine className="size-4" />Download</Button>
-            <Button size="sm" onClick={() => go('wholepc')} tip="Route every app on this PC through your networks and tunnels."><Monitor className="size-4" />Whole PC</Button>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <Button size="sm" variant="primary" onClick={() => go('downloads')} tip="Paste a link or magnet, or open a .torrent file."><ArrowDownToLine className="size-4" />Download</Button>
+            <Button size="sm" variant="ghost" onClick={() => go('wholepc')} tip="Route every app on this PC through your networks and tunnels."><Monitor className="size-4" />Whole PC</Button>
           </div>
         </Card>
       </div>
@@ -138,14 +137,14 @@ export function Overview({ go }: { go: (p: Page) => void }) {
   )
 }
 
-function Metric({ icon, label, value, unit, tip }: { icon?: React.ReactNode; label: string; value: string; unit: string; tip: string }) {
+function Metric({ primary, label, value, unit, tip }: { primary?: boolean; label: string; value: string; unit: string; tip: string }) {
   return (
     <Tip content={tip}>
-      <div className="pb-1">
-        <div className="flex items-center gap-1.5 text-xs text-faint">{icon}{label}</div>
-        <div className="mt-1 flex items-baseline gap-1.5">
-          <span className="num text-xl font-medium">{value}</span>
-          <span className="text-xs text-faint">{unit}</span>
+      <div className="min-w-0">
+        <div className="text-xs text-muted max-sm:min-h-8">{label}</div>
+        <div className="mt-1 flex h-10 items-baseline gap-1.5">
+          <span className={cn('num font-medium', primary ? 'text-[32px]/8' : 'text-[22px]/10')}>{value}</span>
+          <span className="text-xs text-muted">{unit}</span>
         </div>
       </div>
     </Tip>

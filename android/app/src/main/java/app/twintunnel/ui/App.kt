@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -38,13 +39,19 @@ import androidx.compose.foundation.layout.offset
 import app.twintunnel.Engine
 import app.twintunnel.R
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import androidx.compose.runtime.snapshotFlow
 
 enum class Page(val label: String, val icon: Int, val tip: String) {
     Overview("Overview", R.drawable.ic_gauge, "Combined speed, which networks are up, and what just happened."),
     Networks("Networks", R.drawable.ic_network, "Your connections (Wi-Fi, mobile data) and the VPN tunnel each one uses."),
+    // @personal-begin
+    Search("Search", R.drawable.ic_search, "Find torrents on the sites you choose, then download them here."),
+    // @personal-end
     Downloads("Downloads", R.drawable.ic_arrow_down_to_line, "Download files and torrents split across your networks."),
     Phone("Whole phone", R.drawable.ic_smartphone, "Send every app on this phone through your networks and tunnels."),
-    Settings("Settings", R.drawable.ic_settings, "Privacy rules, download folder, torrent limits, proxy for other apps."),
+    Settings("Settings", R.drawable.ic_settings, "Privacy rules, download folder and window, torrent limits, site rules, proxy for other apps."),
 }
 
 @Composable
@@ -55,6 +62,8 @@ fun App(store: Store) {
     var browseTo by rememberSaveable { mutableStateOf<String?>(null) }
     var setup by rememberSaveable { mutableStateOf(!app.twintunnel.Prefs(ctx).setupDone) }
     val go: (Page) -> Unit = { page = it }
+    val state = store.s
+    val restartRequired = state?.let { it.restartRequired || it.restoreNeedsRetry } == true
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -63,18 +72,43 @@ fun App(store: Store) {
         }
     }
     // magnets, shared links and .torrent files from other apps
-    LaunchedEffect(store.incoming, store.s != null) {
-        if (store.s == null || store.incoming.isEmpty()) return@LaunchedEffect
-        val todo = store.incoming
-        store.incoming = emptyList()
-        page = Page.Downloads
-        for (i in todo) when (i) {
-            is Incoming.Page -> { browseTo = i.url; browsing = true }
-            is Incoming.Link -> store.add(i.url).join()
-            is Incoming.TorrentFile -> store.addTorrentPath(i.path).join()
+    LaunchedEffect(store) {
+        while (true) {
+            val item = snapshotFlow {
+                val s = store.s
+                if (s != null && !s.restartRequired && !s.restoreNeedsRetry && !store.restoring &&
+                    store.choosing == null && !browsing && !setup) store.incoming.firstOrNull() else null
+            }.filterNotNull().first()
+            page = Page.Downloads
+            if (item is Incoming.Page) {
+                browseTo = item.url
+                browsing = true
+                store.incoming = store.incoming.drop(1)
+            } else {
+                store.importIncoming(ctx, item)
+            }
         }
     }
     BackHandler(page != Page.Overview && !browsing) { page = Page.Overview }
+
+    if (restartRequired) {
+        val retry = state?.restoreNeedsRetry == true
+        var error by remember { mutableStateOf<String?>(null) }
+        val restartNow = {
+            runCatching { restart(ctx) }.onFailure { error = it.message ?: "Couldn't restart TwinTunnel" }
+            Unit
+        }
+        LaunchedEffect(retry, store.restoring) { if (!retry && !store.restoring) restartNow() }
+        Box(Modifier.fillMaxSize().background(C.bg), contentAlignment = Alignment.Center) {
+            Column(Modifier.padding(24.dp)) {
+                Txt("Restart required", T.h2)
+                Txt(error ?: if (retry) "The last start couldn't finish restoring the backup." else "Restart TwinTunnel to finish restoring the backup.", T.bodyMuted)
+                Button("Restart now", restartNow, Modifier.padding(top = 12.dp), V.Primary,
+                    enabled = !store.restoring, tip = "Restart TwinTunnel to finish the restore.")
+            }
+        }
+        return
+    }
 
     Box(Modifier.fillMaxSize().background(C.bg)) {
         Column(Modifier.fillMaxSize()) {
@@ -86,17 +120,21 @@ fun App(store: Store) {
                     when (p) {
                         Page.Overview -> Overview(store, s, go)
                         Page.Networks -> Networks(store, s)
+                        // @personal-begin
+                        Page.Search -> Search(store, s, go)
+                        // @personal-end
                         Page.Downloads -> Downloads(store, s, go) { browsing = true }
                         Page.Phone -> WholePhone(store, s, go)
                         Page.Settings -> SettingsPage(store, s) { setup = true }
                     }
                 }
             }
+            store.s?.let { SlowModeBar(store, it) }
             NavBar(page, store.s, go)
         }
-        ToastHost(store.toasts, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 76.dp))
+        ToastHost(store.toasts, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 124.dp))
         val id = store.choosing
-        if (id != null) ChooseFiles(store, id) { store.choosing = null }
+        if (id != null) androidx.compose.runtime.key(id) { ChooseFiles(store, id) { store.closeChoosing(id) } }
         if (browsing) androidx.compose.runtime.key(browseTo) { Browser(store, browseTo, onClose = { browsing = false; browseTo = null }, onStarted = { page = Page.Downloads }) }
         if (setup && store.s != null) SetupWizard(store) { setup = false }
     }

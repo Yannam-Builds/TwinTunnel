@@ -22,9 +22,26 @@
       <h1>TwinTunnel options</h1>
       <span class="muted">Saved as you change them.</span>
 
+      <section class="pad">
+        <div><span class="title">Pair with TwinTunnel</span><span class="muted">Compare the code in this tab with the code in TwinTunnel.</span></div>
+        <div>
+          <span class="title">What TwinTunnel gets</span>
+          <span class="muted">For each download you send: its link, the page it came from (referrer), your browser’s name and version, and your cookies for the download’s site. Cookies can include your sign-in. A .torrent file is fetched with your sign-in and sent as a file.</span>
+          <span class="muted">This goes, encrypted, to the TwinTunnel app on this PC, which uses it to ask the site for the file. Downloads in private windows and containers stay in the browser.</span>
+          <span class="muted">Pairing alone sends only the links you right-click. Automatic capture is a separate choice below, off until you turn it on.</span>
+        </div>
+        <label id="consent-row" for="consent" title="Needed before pairing. Unpair at any time to stop sharing.">
+          <input type="checkbox" id="consent" /> Share my cookies and referrer with TwinTunnel for the downloads I send
+        </label>
+        <div id="pair-status" role="status"></div>
+        <button type="button" class="primary" id="pair" disabled title="Get a code to approve in TwinTunnel. Tick the box above first.">Pair</button>
+        <button type="button" id="unpair" hidden title="Deletes this browser’s key in TwinTunnel and here. TwinTunnel must be open.">Unpair</button>
+        <button type="button" id="forget" hidden title="Deletes the key in this browser only. TwinTunnel may keep its own copy.">Forget in this browser only</button>
+      </section>
+
       <section>
-        <label class="row" for="capture" title="Master switch. The toolbar icon greys out while it is off.">
-          <span class="grow"><span class="title">Capture downloads</span><span class="muted">Send browser downloads to TwinTunnel</span></span>
+        <label class="row" for="capture" title="On: every new download goes to TwinTunnel by itself. Off: only links you right-click do, and the toolbar icon is grey.">
+          <span class="grow"><span class="title">Capture downloads automatically</span><span class="muted">Send browser downloads to TwinTunnel, with the cookies and referrer described above</span></span>
           <input type="checkbox" role="switch" class="switch" id="capture" />
         </label>
         <label class="row" for="skip" title="Tiny files aren't worth the hand-off. They stay in the browser.">

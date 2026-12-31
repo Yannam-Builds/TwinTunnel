@@ -8,6 +8,7 @@ async fn main() -> anyhow::Result<()> {
     let dir = std::path::PathBuf::from(std::env::var("TT_DIR").unwrap_or("/tmp/tt-dev".into()));
     std::fs::create_dir_all(&dir)?;
     let app = ttcore::api::App::start(&dir).await?;
+    app.restore_system_wide().await;
     let l = TcpListener::bind("127.0.0.1:7979").await?;
     eprintln!("dev server on http://127.0.0.1:7979, data in {}", dir.display());
     loop {

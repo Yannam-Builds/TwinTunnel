@@ -107,3 +107,29 @@ pub fn udp_direct(pin: &Pin, local: Option<Ipv4Addr>) -> Result<UdpSocket> {
     sock.bind(&SocketAddr::V4(SocketAddrV4::new(ip, 0)).into())?;
     Ok(UdpSocket::from_std(sock.into())?)
 }
+
+/// Lets the OS fragment our datagrams again (quinn-udp turns "don't fragment" on). A tunnel
+/// packet sized for a 1500-byte path must still get through a link with a smaller MTU.
+pub fn allow_fragments(sock: &UdpSocket) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::fd::AsRawFd;
+        let v: libc::c_int = libc::IP_PMTUDISC_DONT;
+        // SAFETY: a valid socket and a plain int option.
+        unsafe {
+            libc::setsockopt(sock.as_raw_fd(), libc::IPPROTO_IP, libc::IP_MTU_DISCOVER, &v as *const _ as *const libc::c_void, std::mem::size_of_val(&v) as libc::socklen_t);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{setsockopt, IPPROTO_IP, IP_DONTFRAGMENT, SOCKET};
+        let v: u32 = 0;
+        // SAFETY: a valid socket and a plain DWORD option.
+        unsafe {
+            setsockopt(sock.as_raw_socket() as SOCKET, IPPROTO_IP, IP_DONTFRAGMENT, &v as *const u32 as *const u8, 4);
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+    let _ = sock;
+}

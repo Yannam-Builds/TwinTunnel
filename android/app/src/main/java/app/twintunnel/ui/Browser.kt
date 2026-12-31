@@ -25,7 +25,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -38,15 +37,33 @@ import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
 import app.twintunnel.R
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import app.twintunnel.Engine
+import app.twintunnel.EngineError
+import app.twintunnel.TunnelVpn
+import kotlinx.coroutines.CancellationException
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URL
+
+private data class BrowserRoute(val id: String, val listen: String? = null)
+
+private fun webUrl(text: String): URL? = runCatching { URL(text) }.getOrNull()
+    ?.takeIf { it.protocol in setOf("http", "https") && it.host.isNotEmpty() && it.userInfo == null }
+
+private fun sameOrigin(a: URL, b: URL): Boolean =
+    a.protocol.equals(b.protocol, true) && a.host.equals(b.host, true) &&
+        (if (a.port < 0) a.defaultPort else a.port) == (if (b.port < 0) b.defaultPort else b.port)
+
+private fun referrer(url: URL, page: String?): String? {
+    val from = page?.let(::webUrl)?.takeIf { sameOrigin(url, it) } ?: return null
+    return URL(from.protocol, from.host, from.port, "/").toExternalForm()
+}
 
 private const val HOME = "https://duckduckgo.com/"
 
@@ -66,17 +83,20 @@ private fun isTorrent(url: String, mime: String?, disposition: String?): Boolean
 
 /** The page's cookies for `url`, in the shape the engine's downloader takes (see extra.rs). */
 private fun browserExtra(url: String, page: String?, ua: String): JSONObject {
-    val host = Uri.parse(url).host ?: ""
+    val original = webUrl(url) ?: return JSONObject()
+    val host = original.host
     val cookies = JSONArray()
     CookieManager.getInstance().getCookie(url)?.split(";")?.forEach { c ->
         val name = c.substringBefore('=').trim()
         if (name.isEmpty()) return@forEach
         cookies.put(
             JSONObject().put("name", name).put("value", c.substringAfter('=', "").trim())
-                .put("domain", host).put("hostOnly", true).put("path", "/").put("secure", false),
+                .put("domain", host).put("hostOnly", true).put("path", original.path.ifEmpty { "/" }).put("secure", original.protocol == "https"),
         )
     }
-    return JSONObject().put("cookies", cookies).put("userAgent", ua).apply { if (page != null && page.startsWith("http")) put("referer", page) }
+    return JSONObject().put("cookies", cookies).put("userAgent", ua).put("requestUrl", url).apply {
+        referrer(original, page)?.let { put("referer", it) }
+    }
 }
 
 /**
@@ -93,79 +113,90 @@ fun Browser(store: Store, start: String?, onClose: () -> Unit, onStarted: () -> 
     var loading by remember { mutableStateOf(false) }
     var canBack by remember { mutableStateOf(false) }
     var canForward by remember { mutableStateOf(false) }
-    var proxied by remember { mutableStateOf<Boolean?>(null) }
-    // Bumped each time a route takes effect. Nothing loads before the first one: Android applies
-    // the proxy asynchronously, and a page requested earlier would go out without it.
-    var applied by remember { mutableIntStateOf(0) }
+    var applied by remember { mutableStateOf<BrowserRoute?>(null) }
+    var routeError by remember { mutableStateOf<String?>(null) }
     val prefs = remember { app.twintunnel.Prefs(ctx) }
     var route by remember { mutableStateOf(prefs.browserRoute) }
     val s = store.s
-    val wholePhone = s?.systemOn == true
     val links = s?.links.orEmpty()
-    // Direct is only offered while whole-phone mode is off: TwinTunnel itself stays outside its own
-    // VPN, so with it on, "direct" would be the one way out of the tunnels.
-    val effective = when {
-        route == "direct" && wholePhone -> "all"
-        route != "all" && route != "direct" && links.none { it.id == route } -> "all"
-        else -> route
+    val directAllowed = s != null && s.settings.allowDirect && !s.systemOn && !TunnelVpn.requested && !prefs.wholePhone
+    val effective = if (route == "direct" && !directAllowed) "all" else route
+    val wanted = when {
+        s == null -> null
+        effective == "direct" -> BrowserRoute(effective)
+        effective == "all" && s.proxyError == null -> BrowserRoute(effective, s.settings.listen)
+        links.any { it.id == effective } -> BrowserRoute(effective)
+        else -> null
     }
-    var listen by remember { mutableStateOf<String?>(null) }
+    val currentWanted = androidx.compose.runtime.rememberUpdatedState(wanted)
     val supported = remember { WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE) }
 
-    // Every WebView in this app follows the route: through the engine's proxy (every network, or
-    // one network through its own little door), or straight out.
-    androidx.compose.runtime.LaunchedEffect(effective, s?.settings?.listen) {
-        if (!supported) { proxied = false; applied++; return@LaunchedEffect }
-        if (effective == "direct") {
-            ProxyController.getInstance().clearProxyOverride({ it.run() }) { proxied = false; applied++ }
-            listen = null
-            return@LaunchedEffect
-        }
-        val addr = if (effective == "all") s?.settings?.listen ?: "127.0.0.1:1080"
-        else runCatching { (app.twintunnel.Engine.call("pinned_proxy", args("id" to effective)) as JSONObject).getString("listen") }.getOrNull()
-        if (addr == null) { store.toasts.error("Couldn't route the browser through that network"); return@LaunchedEffect }
-        listen = addr
-        ProxyController.getInstance().setProxyOverride(ProxyConfig.Builder().addProxyRule("socks://$addr").build(), { it.run() }) { proxied = true; applied++ }
+    fun ready(): Boolean {
+        val active = applied ?: return false
+        if (currentWanted.value != active || (route != active.id && route != "direct")) return false
+        if (active.id == "direct") return route == "direct" && store.s?.let { it.settings.allowDirect && !it.systemOn } == true &&
+            !TunnelVpn.requested && !prefs.wholePhone
+        return true
     }
 
+    var proxy by remember { mutableStateOf<String?>(null) }
     fun started() {
         onStarted()
         onClose()
     }
 
     fun handOver(url: String, ua: String, disposition: String?, mime: String?, page: String?) {
-        if (!url.startsWith("http")) return store.toasts.error("This download only exists inside the page, so TwinTunnel can't take it")
+        if (!ready()) return store.toasts.error("Wait for the browser route")
+        val original = webUrl(url) ?: return store.toasts.error("TwinTunnel can only download web links")
         if (isTorrent(url, mime, disposition)) {
-            // the .torrent itself is tiny: fetched here through the proxy with the page's cookies
-            store.launch {
-                val path = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val via = listen
-                        val c = (if (via == null) URL(url).openConnection() else {
-                            URL(url).openConnection(Proxy(Proxy.Type.SOCKS, InetSocketAddress(via.substringBeforeLast(':'), via.substringAfterLast(':').toInt())))
-                        }) as HttpURLConnection
-                        c.setRequestProperty("User-Agent", ua)
-                        CookieManager.getInstance().getCookie(url)?.let { c.setRequestProperty("Cookie", it) }
-                        if (page != null) c.setRequestProperty("Referer", page)
+            val via = proxy ?: store.s?.takeIf { it.proxyError == null }?.settings?.listen
+                ?: return store.toasts.error("The download proxy is unavailable")
+            val addr = Uri.parse("socks://$via")
+            val proxyHost = addr.host ?: return store.toasts.error("The download proxy is unavailable")
+            if (addr.port !in 1..65535) return store.toasts.error("The download proxy is unavailable")
+            val transport = Proxy(Proxy.Type.SOCKS, InetSocketAddress(proxyHost, addr.port))
+            store.addTorrent(ctx, onAdded = { started() }) { file ->
+                var next = original
+                val deadline = System.nanoTime() + 90_000_000_000L
+                repeat(6) { hop ->
+                    if (System.nanoTime() - deadline >= 0) throw EngineError("The torrent download timed out")
+                    val c = next.openConnection(transport) as HttpURLConnection
+                    try {
+                        c.instanceFollowRedirects = false
                         c.connectTimeout = 15000
                         c.readTimeout = 15000
-                        val bytes = c.inputStream.use { it.readBytes() }
-                        if (bytes.firstOrNull() != 'd'.code.toByte()) error("not a .torrent")
-                        File(File(ctx.cacheDir, "incoming").apply { mkdirs() }, "${System.currentTimeMillis()}.torrent").apply { writeBytes(bytes) }.absolutePath
-                    }.getOrNull()
+                        c.setRequestProperty("User-Agent", ua)
+                        if (sameOrigin(original, next)) {
+                            CookieManager.getInstance().getCookie(next.toExternalForm())?.let { c.setRequestProperty("Cookie", it) }
+                        }
+                        if (hop == 0) referrer(original, page)?.let { c.setRequestProperty("Referer", it) }
+                        val code = c.responseCode
+                        if (code in listOf(301, 302, 303, 307, 308)) {
+                            val location = c.getHeaderField("Location") ?: throw EngineError("Missing torrent redirect address")
+                            next = webUrl(URL(next, location).toExternalForm()) ?: throw EngineError("Invalid torrent redirect")
+                        } else {
+                            if (code !in 200..299) throw EngineError("Couldn't get that torrent file")
+                            if (c.contentLengthLong > MAX_TORRENT_BYTES) throw EngineError("Torrent files must be 32 MiB or smaller")
+                            copyTorrent(c.inputStream, file, deadline)
+                            return@addTorrent
+                        }
+                    } finally {
+                        c.disconnect()
+                    }
                 }
-                if (path == null) store.toasts.error("Couldn't get that .torrent file") else { store.addTorrentPath(path); started() }
+                throw EngineError("Too many torrent redirects")
             }
             return
         }
         store.act("Downloading ${URLUtil.guessFileName(url, disposition, mime)}", then = { started() }) {
-            app.twintunnel.Engine.call("add_download", args("source" to url, "browser" to browserExtra(url, page, ua)))
+            Engine.call("add_download", args("source" to url, "browser" to browserExtra(url, page, ua)))
         }
     }
 
     val web = remember {
         WebView(ctx).apply {
             setBackgroundColor(android.graphics.Color.parseColor("#09090B"))
+            settings.blockNetworkLoads = true
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.loadWithOverviewMode = true
@@ -176,6 +207,7 @@ fun Browser(store: Store, start: String?, onClose: () -> Unit, onStarted: () -> 
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
+                    if (!ready()) return true
                     val u = req.url.toString()
                     return when {
                         u.startsWith("magnet:") -> { store.add(u); started(); true }
@@ -204,34 +236,84 @@ fun Browser(store: Store, start: String?, onClose: () -> Unit, onStarted: () -> 
             setDownloadListener { url, ua, disposition, mime, _ -> handOver(url, ua, disposition, mime, this.url) }
         }
     }
+    fun selectRoute(id: String) {
+        if (route == id) return
+        if (effective != id) {
+            web.settings.blockNetworkLoads = true
+            web.stopLoading()
+            applied = null
+        }
+        route = id
+        prefs.browserRoute = id
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             web.stopLoading()
             web.destroy()
         }
     }
-    androidx.compose.runtime.LaunchedEffect(applied) {
-        when {
-            applied == 0 -> {}
-            web.url == null -> web.loadUrl(start?.let(::target) ?: HOME)
-            else -> web.reload() // the route changed: the page again, the new way
+    androidx.compose.runtime.LaunchedEffect(wanted) {
+        web.settings.blockNetworkLoads = true
+        web.stopLoading()
+        applied = null
+        proxy = null
+        routeError = null
+        if (wanted == null) {
+            routeError = "Browser route unavailable"
+            return@LaunchedEffect
+        }
+        if (!supported && wanted.id != "direct") {
+            routeError = "This WebView can't use a proxy. Browsing is blocked."
+            return@LaunchedEffect
+        }
+        try {
+            val addr = if (wanted.id != "direct" && wanted.id != "all") {
+                withTimeoutOrNull(5000) { (Engine.call("pinned_proxy", args("id" to wanted.id)) as JSONObject).getString("listen") }
+                    ?: throw EngineError("Browser route unavailable")
+            } else wanted.listen
+            if (supported) {
+                val configured = withTimeoutOrNull(5000) {
+                    suspendCancellableCoroutine { continuation ->
+                        val controller = ProxyController.getInstance()
+                        val done = Runnable { if (continuation.isActive) continuation.resume(true) }
+                        if (addr == null) controller.clearProxyOverride(ctx.mainExecutor, done)
+                        else controller.setProxyOverride(
+                            ProxyConfig.Builder().addProxyRule("socks://$addr").removeImplicitRules().build(), ctx.mainExecutor, done,
+                        )
+                    }
+                }
+                if (configured != true) throw EngineError("Browser route unavailable")
+            }
+            proxy = addr
+            applied = wanted
+            if (ready()) {
+                web.settings.blockNetworkLoads = false
+                val initial = start?.let(::target) ?: HOME
+                if (web.url != null) web.reload()
+                else webUrl(initial)?.let { web.loadUrl(it.toExternalForm()) }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            routeError = "Browser route unavailable"
         }
     }
-    BackHandler { if (web.canGoBack()) web.goBack() else onClose() }
+    BackHandler { if (ready() && web.canGoBack()) web.goBack() else onClose() }
 
     Column(Modifier.fillMaxSize().background(C.bg).statusBarsPadding().navigationBarsPadding().imePadding()) {
         Row(Modifier.fillMaxWidth().background(C.rail).padding(horizontal = 4.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             IconBtn(R.drawable.ic_x, "Close the browser and go back to Downloads.", onClose)
             Input(
                 address, { address = it }, Modifier.weight(1f), placeholder = "Search or type an address",
-                leading = if (proxied == true) R.drawable.ic_shield_check else R.drawable.ic_globe,
+                leading = if (applied?.id?.let { it != "direct" } == true) R.drawable.ic_shield_check else R.drawable.ic_globe,
                 onDone = {
                     val t = target(address)
-                    if (t.startsWith("magnet:")) { store.add(t); started() } else web.loadUrl(t)
+                    if (t.startsWith("magnet:")) { store.add(t); started() } else if (ready()) webUrl(t)?.let { web.loadUrl(it.toExternalForm()) }
                 },
             )
             if (loading) IconBtn(R.drawable.ic_square, "Stop loading.", { web.stopLoading() })
-            else IconBtn(R.drawable.ic_rotate_cw, "Reload this page.", { web.reload() })
+            else IconBtn(R.drawable.ic_rotate_cw, "Reload this page.", { if (ready()) web.reload() }, enabled = ready())
         }
         Box(Modifier.fillMaxWidth().height(2.dp).background(C.rail)) {
             if (loading) Box(Modifier.fillMaxWidth(progress).height(2.dp).background(C.fg))
@@ -239,37 +321,37 @@ fun Browser(store: Store, start: String?, onClose: () -> Unit, onStarted: () -> 
         AndroidView({ web }, Modifier.weight(1f).fillMaxWidth())
         Divider()
         Row(Modifier.fillMaxWidth().background(C.rail).padding(horizontal = 8.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconBtn(R.drawable.ic_chevron_left, "Back a page.", { web.goBack() }, enabled = canBack)
-            IconBtn(R.drawable.ic_chevron_right, "Forward a page.", { web.goForward() }, enabled = canForward)
-            IconBtn(R.drawable.ic_house, "Start page (DuckDuckGo).", { web.loadUrl(HOME) })
+            IconBtn(R.drawable.ic_chevron_left, "Back a page.", { if (ready()) web.goBack() }, enabled = canBack && ready())
+            IconBtn(R.drawable.ic_chevron_right, "Forward a page.", { if (ready()) web.goForward() }, enabled = canForward && ready())
+            IconBtn(R.drawable.ic_house, "Start page (DuckDuckGo).", { if (ready()) web.loadUrl(HOME) }, enabled = ready())
             val label = when (effective) {
                 "all" -> "All networks"
                 "direct" -> "Direct"
-                else -> links.firstOrNull { it.id == effective }?.name ?: "All networks"
+                else -> links.firstOrNull { it.id == effective }?.name ?: "Network unavailable"
             }
             Txt(
-                if (proxied == false && effective != "direct") "This WebView can't use a proxy: pages load directly" else "Route: $label",
-                T.tiny, Modifier.weight(1f).padding(start = 8.dp), maxLines = 1, color = if (proxied == false && effective != "direct") C.amber else C.faint,
+                routeError ?: if (!ready()) "Setting browser route" else "Route: $label",
+                T.tiny, Modifier.weight(1f).padding(start = 8.dp), maxLines = 1, color = if (routeError != null) C.amber else C.faint,
             )
             Menu(
                 R.drawable.ic_network, "How pages in this browser go out. Downloads always use your networks.",
                 buildList {
                     add("Pages go through")
-                    add(MenuItem("All networks", "Each connection goes to whichever network is least busy, inside its tunnel.", R.drawable.ic_network, selected = effective == "all") { route = "all"; prefs.browserRoute = "all" })
+                    add(MenuItem("All networks", "Use any network allowed by your settings.", R.drawable.ic_network, selected = effective == "all") { selectRoute("all") })
                     for (l in links) add(
                         MenuItem(
                             "${l.name} · ${if (l.vpn) l.provider else "no VPN"}",
                             if (l.vpn) "Everything goes through ${l.name}'s ${l.provider} tunnel." else "Everything goes through ${l.name} with your real address.",
                             if (l.vpn) R.drawable.ic_shield_check else R.drawable.ic_globe, selected = effective == l.id,
-                        ) { route = l.id; prefs.browserRoute = l.id },
+                        ) { selectRoute(l.id) },
                     )
                     add("-")
                     add(
                         MenuItem(
-                            if (wholePhone) "Direct (off while whole phone is on)" else "Direct",
-                            if (wholePhone) "Turn off whole-phone mode to browse outside the tunnels." else "No TwinTunnel: the phone's normal connection, your real address.",
+                            if (directAllowed) "Direct" else "Direct (unavailable)",
+                            if (directAllowed) "Use the phone’s normal connection and your real address." else "Allow direct traffic and turn off whole-phone mode to use this route.",
                             R.drawable.ic_globe, selected = effective == "direct",
-                        ) { if (!wholePhone) { route = "direct"; prefs.browserRoute = "direct" } },
+                        ) { if (directAllowed) { selectRoute("direct") } },
                     )
                 },
             )

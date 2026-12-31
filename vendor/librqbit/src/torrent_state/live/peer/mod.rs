@@ -12,10 +12,11 @@ use tokio::sync::{
     Notify,
     mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
 };
-use tracing::debug;
+use tokio_util::sync::DropGuard;
 
 use crate::peer_connection::WriterRequest;
 use crate::stream_connect::ConnectionKind;
+use crate::torrent_state::utils::atomic_dec;
 use crate::type_aliases::BF;
 
 use super::PeerStates;
@@ -26,15 +27,14 @@ pub(crate) type PeerTx = UnboundedSender<WriterRequest>;
 
 #[derive(Debug)]
 pub(crate) struct Peer {
-    pub addr: SocketAddr,
     state: PeerState,
     pub stats: stats::atomic::PeerStats,
     pub outgoing_address: Option<SocketAddr>,
+    pub retry: Option<DropGuard>,
 }
 
 impl Peer {
     pub fn new_live_for_incoming_connection(
-        addr: SocketAddr,
         peer_id: Id20,
         tx: PeerTx,
         counters: &PeerStates,
@@ -45,44 +45,19 @@ impl Peer {
             counter.inc(&state);
         }
         Self {
-            addr,
             state,
             stats: Default::default(),
             outgoing_address: None,
+            retry: None,
         }
     }
 
     pub fn new_with_outgoing_address(addr: SocketAddr) -> Self {
         Self {
-            addr,
             outgoing_address: Some(addr),
             stats: Default::default(),
             state: Default::default(),
-        }
-    }
-
-    pub(crate) fn reconnect_not_needed_peer(
-        &mut self,
-        counters: &PeerStates,
-    ) -> Option<SocketAddr> {
-        if let PeerState::NotNeeded = self.get_state() {
-            match self.outgoing_address {
-                None => None,
-                Some(socket_addr) if self.addr == socket_addr => {
-                    self.set_state(PeerState::Queued, counters);
-                    Some(socket_addr)
-                }
-                Some(socket_addr) => {
-                    debug!(
-                        peer = %self.addr,
-                        outgoing_addr = %socket_addr,
-                        "peer will by retried on different address",
-                    );
-                    Some(socket_addr)
-                }
-            }
-        } else {
-            None
+            retry: None,
         }
     }
 }
@@ -118,13 +93,6 @@ impl PeerState {
             PeerState::NotNeeded => "not needed",
         }
     }
-
-    pub fn take_live_no_counters(self) -> Option<LivePeerState> {
-        match self {
-            PeerState::Live(l) => Some(l),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -145,6 +113,7 @@ impl Peer {
     pub fn destroy(self, counters: &PeerStates) {
         for counter in [&counters.session_stats, &counters.stats] {
             counter.dec(&self.state);
+            atomic_dec(&counter.seen);
         }
         if let (Some(addr), PeerState::Live(..)) = (self.outgoing_address, &self.state) {
             counters.live_outgoing_peers.write().remove(&addr);
@@ -152,6 +121,9 @@ impl Peer {
     }
 
     pub fn set_state(&mut self, new: PeerState, counters: &PeerStates) -> PeerState {
+        if !matches!(&new, PeerState::Dead) {
+            self.retry = None;
+        }
         for counter in [&counters.session_stats, &counters.stats] {
             counter.incdec(&self.state, &new);
         }
@@ -190,7 +162,7 @@ impl Peer {
 
     pub fn idle_to_connecting(&mut self, counters: &PeerStates) -> Option<(PeerRx, PeerTx)> {
         match &self.state {
-            PeerState::Queued | PeerState::NotNeeded => {
+            PeerState::Queued => {
                 let (tx, rx) = unbounded_channel();
                 let tx_2 = tx.clone();
                 self.set_state(PeerState::Connecting(tx), counters);
@@ -256,6 +228,7 @@ pub(crate) struct LivePeerState {
     pub client_name: Option<String>,
 
     pub peer_interested: bool,
+    pub disconnecting: bool,
 
     // This is used to track the pieces the peer has.
     pub bitfield: BF,
@@ -293,6 +266,7 @@ impl LivePeerState {
             peer_id,
             client_name: None,
             peer_interested: initial_interested,
+            disconnecting: false,
             bitfield: BF::default(),
             seeder: false,
             inflight_requests: Default::default(),

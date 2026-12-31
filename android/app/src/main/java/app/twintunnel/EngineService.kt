@@ -44,8 +44,8 @@ class EngineService : Service() {
         networks = Networks(this).also { it.start() }
         scope.launch {
             Engine.start(this@EngineService)
-            if (Prefs(this@EngineService).wholePhone && VpnService.prepare(this@EngineService) == null) {
-                startService(Intent(this@EngineService, TunnelVpn::class.java).setAction(TunnelVpn.START))
+            if (Engine.running && !TunnelVpn.requested && Prefs(this@EngineService).wholePhone && VpnService.prepare(this@EngineService) == null) {
+                startService(Intent(this@EngineService, TunnelVpn::class.java).setAction(TunnelVpn.RESTORE))
             }
             var saved = 0
             while (isActive) {
@@ -87,10 +87,12 @@ class EngineService : Service() {
         val links = s.getJSONArray("links")
         var up = 0
         var down = 0L
+        val capped = mutableListOf<String>()
         for (i in 0 until links.length()) {
             val l = links.getJSONObject(i)
             if (l.optBoolean("usable")) up++
             down += l.optLong("down")
+            if (l.optJSONObject("state")?.optString("kind") == "capped") capped += l.optString("name")
         }
         val dls = s.getJSONArray("downloads")
         var active = 0
@@ -105,7 +107,13 @@ class EngineService : Service() {
             up == 0 -> "No network up"
             else -> "$up of ${links.length()} networks up" + (if (phone) " · whole phone" else "")
         }
-        val text = if (active > 0 || down > 0) "${rateText(down)} · $active downloading" else null
+        // what matters at a glance: speed, a network at its data limit, Slow mode
+        val slow = s.optJSONObject("settings")?.optBoolean("slowMode") == true
+        val text = listOfNotNull(
+            if (active > 0 || down > 0) "${rateText(down)} · $active downloading" else null,
+            if (capped.isNotEmpty()) "${capped.joinToString()} at data limit" else null,
+            if (slow) "Slow mode" else null,
+        ).joinToString(" · ").ifEmpty { null }
         nm().notify(ID, notification(title, text))
     }
 

@@ -1,20 +1,21 @@
-use std::{collections::HashSet, net::SocketAddr, sync::Arc};
+use std::{collections::HashSet, net::SocketAddr, sync::{Arc, atomic::Ordering}};
 
 use dashmap::DashMap;
 use librqbit_core::lengths::ValidPieceIndex;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 
 use crate::{
-    Error,
     torrent_state::utils::{TimedExistence, atomic_inc},
     type_aliases::{BF, PeerHandle},
 };
 
 use self::stats::{AggregatePeerStats, AggregatePeerStatsAtomic};
 
-use super::peer::{LivePeerState, Peer, PeerRx, PeerState, PeerTx};
+use super::peer::{LivePeerState, Peer, PeerRx, PeerState, PeerTx, stats::atomic::PeerCountersAtomic};
 
 pub mod stats;
+
+pub(super) const MAX_KNOWN_PEERS: usize = 2048;
 
 pub(crate) struct PeerStates {
     pub session_stats: Arc<AggregatePeerStatsAtomic>,
@@ -23,6 +24,7 @@ pub(crate) struct PeerStates {
     pub live_outgoing_peers: RwLock<HashSet<PeerHandle>>,
     pub stats: AggregatePeerStatsAtomic,
     pub states: DashMap<PeerHandle, Peer>,
+    pub admit: Mutex<()>,
 }
 
 impl Drop for PeerStates {
@@ -38,20 +40,36 @@ impl PeerStates {
         self.stats.snapshot()
     }
 
-    pub fn add_if_not_seen(&self, addr: SocketAddr) -> Option<PeerHandle> {
-        use dashmap::mapref::entry::Entry;
-        match self.states.entry(addr) {
-            Entry::Occupied(_) => None,
-            Entry::Vacant(vac) => {
-                vac.insert(Peer::new_with_outgoing_address(addr));
-                atomic_inc(&self.stats.queued);
-                atomic_inc(&self.session_stats.queued);
-
-                atomic_inc(&self.stats.seen);
-                atomic_inc(&self.session_stats.seen);
-                Some(addr)
+    // Both insertion paths serialize the capacity check and insertion.
+    pub fn make_room(&self) -> bool {
+        while self.states.len() >= MAX_KNOWN_PEERS {
+            if self.stats.dead.load(Ordering::Relaxed) == 0
+                && self.stats.not_needed.load(Ordering::Relaxed) == 0
+            {
+                return false;
             }
+            let idle = |p: &Peer| matches!(p.get_state(), PeerState::Dead | PeerState::NotNeeded);
+            let Some(addr) = self.states.iter().find(|p| idle(p.value())).map(|p| *p.key()) else {
+                return false;
+            };
+            self.drop_peer_if(addr, idle);
         }
+        true
+    }
+
+    pub fn add_if_not_seen(&self, addr: SocketAddr) -> Option<Arc<PeerCountersAtomic>> {
+        let _admit = self.admit.lock();
+        if self.states.contains_key(&addr) || !self.make_room() {
+            return None;
+        }
+        let peer = Peer::new_with_outgoing_address(addr);
+        let counters = peer.stats.counters.clone();
+        atomic_inc(&self.stats.queued);
+        atomic_inc(&self.session_stats.queued);
+        atomic_inc(&self.stats.seen);
+        atomic_inc(&self.session_stats.seen);
+        self.states.insert(addr, peer);
+        Some(counters)
     }
     pub fn with_peer<R>(&self, addr: PeerHandle, f: impl FnOnce(&Peer) -> R) -> Option<R> {
         self.states.get(&addr).map(|e| f(e.value()))
@@ -83,13 +101,10 @@ impl PeerStates {
             .flatten()
     }
 
-    pub fn drop_peer(&self, handle: PeerHandle) -> Option<Peer> {
-        let p = self.states.remove(&handle).map(|r| r.1)?;
-        let s = p.get_state();
-        self.stats.dec(s);
-        self.session_stats.dec(s);
-
-        Some(p)
+    pub fn drop_peer_if(&self, handle: PeerHandle, remove: impl FnOnce(&Peer) -> bool) -> Option<()> {
+        let (_, peer) = self.states.remove_if(&handle, |_, p| remove(p))?;
+        peer.destroy(self);
+        Some(())
     }
 
     pub fn is_peer_not_interested_and_has_full_torrent(
@@ -136,27 +151,20 @@ impl PeerStates {
         self.session_stats.seeder_flag_changed(seeder);
     }
 
-    pub fn mark_peer_connecting(&self, h: PeerHandle) -> crate::Result<(PeerRx, PeerTx)> {
-        let rx = self
-            .with_peer_mut(h, "mark_peer_connecting", |peer| {
+    pub fn mark_peer_connecting(&self, h: PeerHandle, counters: &Arc<PeerCountersAtomic>) -> Option<(PeerRx, PeerTx)> {
+        self.with_peer_mut(h, "mark_peer_connecting", |peer| {
+            if Arc::ptr_eq(&peer.stats.counters, counters) {
                 peer.idle_to_connecting(self)
-                    .ok_or(Error::BugInvalidPeerState)
-            })
-            .ok_or(Error::BugPeerNotFound)??;
-        Ok(rx)
+            } else {
+                None
+            }
+        }).flatten()
     }
 
     pub fn reset_peer_backoff(&self, handle: PeerHandle) {
         self.with_peer_mut(handle, "reset_peer_backoff", |p| {
             p.stats.reset_backoff();
         });
-    }
-
-    pub fn mark_peer_not_needed(&self, handle: PeerHandle) -> Option<PeerState> {
-        let prev = self.with_peer_mut(handle, "mark_peer_not_needed", |peer| {
-            peer.set_not_needed(self)
-        })?;
-        Some(prev)
     }
 
     pub(crate) fn on_steal(
@@ -203,6 +211,7 @@ mod tests {
             live_outgoing_peers: Default::default(),
             stats: Default::default(),
             states: Default::default(),
+            admit: Default::default(),
         }
     }
 
@@ -249,7 +258,7 @@ mod tests {
             .unwrap();
         assert_eq!(live_seeders(&peers), (1, 1));
 
-        peers.drop_peer(addr).unwrap();
+        peers.drop_peer_if(addr, |_| true).unwrap();
         assert_eq!(live_seeders(&peers), (0, 0));
     }
 
@@ -282,8 +291,36 @@ mod tests {
             .unwrap();
         assert_eq!(live_seeders(&peers), (1, 1));
 
-        peers.mark_peer_not_needed(addr).unwrap();
+        peers.with_peer_mut(addr, "test", |p| p.set_not_needed(&peers)).unwrap();
         assert_eq!(live_seeders(&peers), (0, 0));
+    }
+
+    #[test]
+    fn eviction_keeps_live_peers_and_cancels_the_removed_peers_retry() {
+        use tokio_util::sync::CancellationToken;
+
+        let peers = make_peer_states();
+        let (live, _rx) = add_live_peer(&peers, "127.0.0.1:1234");
+        let addr = |n: usize| SocketAddr::from(([192, 0, 2, 1], n as u16));
+        for n in 1..MAX_KNOWN_PEERS {
+            peers.add_if_not_seen(addr(n)).unwrap();
+        }
+        assert!(peers.add_if_not_seen(addr(MAX_KNOWN_PEERS)).is_none());
+        let retry = CancellationToken::new();
+        peers.with_peer_mut(addr(1), "test", |p| {
+            p.set_state(PeerState::Dead, &peers);
+            p.retry = Some(retry.clone().drop_guard());
+        }).unwrap();
+        peers.add_if_not_seen(addr(MAX_KNOWN_PEERS)).unwrap();
+        assert!(retry.is_cancelled());
+        assert!(peers.with_peer(addr(1), |_| ()).is_none());
+        assert!(peers.with_live(live, |_| true).unwrap());
+        let p = peers.stats();
+        assert_eq!(p.seen as usize, MAX_KNOWN_PEERS);
+        assert_eq!(p.live, 1);
+        assert_eq!(p.dead, 0);
+        assert_eq!(p.queued, p.seen - 1);
+        assert_eq!(peers.session_stats.snapshot().seen, p.seen);
     }
 
     #[test]
@@ -305,7 +342,7 @@ mod tests {
             .unwrap();
         assert_eq!(live_seeders(&peers), (2, 2));
 
-        peers.drop_peer(a).unwrap();
+        peers.drop_peer_if(a, |_| true).unwrap();
         assert_eq!(live_seeders(&peers), (1, 1));
     }
 }

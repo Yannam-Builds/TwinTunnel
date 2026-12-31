@@ -20,7 +20,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,7 +54,9 @@ fun SettingsPage(store: Store, s: State, rerunSetup: () -> Unit) {
         item { Header("Settings", "Saved as you change them.") }
         item { SetupCard(store, s, rerunSetup) }
         item { FolderCard(store, s) }
+        item { DownloadsCard(store, s) }
         item { TorrentCard(store, s) }
+        item { SiteRulesCard(store, s) }
         item { BackgroundCard() }
         item { ProxyCard(store, s) }
         item { BackupCard(store) }
@@ -155,6 +160,129 @@ private fun TorrentCard(store: Store, s: State) {
     }
 }
 
+private val DAYS = listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+private fun hhmm(m: Int) = String.format(Locale.ROOT, "%02d:%02d", m / 60, m % 60)
+private fun minutes(v: String): Int? {
+    val p = v.trim().split(':')
+    val h = p.getOrNull(0)?.toIntOrNull() ?: return null
+    if (p.size > 2) return null
+    val m = if (p.size == 2) p[1].toIntOrNull() ?: return null else 0
+    return if (h in 0..23 && m in 0..59) h * 60 + m else null
+}
+
+/** How many link downloads run at once, and the download window. */
+@Composable
+private fun DownloadsCard(store: Store, s: State) {
+    val w = store.scheduleDraft ?: s.settings.schedule
+    var max by remember { mutableStateOf(s.settings.maxActiveHttp.toString()) }
+    var from by remember(w.start) { mutableStateOf(hhmm(w.start)) }
+    var to by remember(w.end) { mutableStateOf(hhmm(w.end)) }
+    fun window(change: (Window) -> Window) {
+        val current = store.scheduleDraft ?: store.s?.settings?.schedule ?: w
+        val next = change(current)
+        if (next != current && next.days.any { it }) store.saveSchedule(next)
+    }
+    fun saveMax() {
+        val v = max.toIntOrNull() ?: 0
+        if (v != s.settings.maxActiveHttp) store.act("Saved") { Engine.call("set_download_settings", args("maxActiveHttp" to v)) }
+    }
+    Card {
+        CardTitle(R.drawable.ic_arrow_down_to_line, "Downloads")
+        Label("Link downloads at once", help = "The rest wait in line. 0 means no limit. Torrents have their own limit below.")
+        Input(max, { max = it.filter(Char::isDigit) }, number = true, mono = true, placeholder = "3", suffix = "at once", onDone = ::saveMax, onBlur = ::saveMax)
+        Spacer(Modifier.height(16.dp))
+        ToggleRow(
+            "Download window", "Downloads run only on these days and hours, for example on a night-time data plan. Outside it they wait; Start now runs one anyway.",
+            w.enabled, "On: downloads wait outside the window. Off: they run any time.",
+        ) { on -> window { it.copy(enabled = on) } }
+        if (w.enabled) {
+            Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for ((i, d) in DAYS.withIndex()) Tap(
+                    Modifier.weight(1f), tip = if (w.days[i] && w.days.count { it } == 1) "Keep at least one day selected."
+                    else "${if (w.days[i]) "Downloads may start" else "No downloads"} on $d. Tap to change.",
+                    onClick = { window { it.copy(days = it.days.mapIndexed { j, x -> if (j == i) !x else x }) } }, shape = R8,
+                ) {
+                    androidx.compose.foundation.layout.Box(
+                        Modifier.fillMaxWidth().background(if (w.days[i]) C.fg else androidx.compose.ui.graphics.Color.White.copy(alpha = 0.05f), R8).padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center,
+                    ) { Txt(d.take(1), T.sm, color = if (w.days[i]) C.bg else C.faint) }
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Tip("When the window opens, 24-hour time.", Modifier.weight(1f)) {
+                    Input(from, { from = it }, mono = true, placeholder = "23:00", onDone = { minutes(from)?.let { value -> window { it.copy(start = value) } } }, onBlur = { minutes(from)?.let { value -> window { it.copy(start = value) } } })
+                }
+                Txt("to", T.xs)
+                Tip("When it closes. Earlier than the start runs overnight; the same time means all day.", Modifier.weight(1f)) {
+                    Input(to, { to = it }, mono = true, placeholder = "07:00", onDone = { minutes(to)?.let { value -> window { it.copy(end = value) } } }, onBlur = { minutes(to)?.let { value -> window { it.copy(end = value) } } })
+                }
+            }
+            Txt(if (w.start == w.end) "All day on the chosen days." else if (w.start > w.end) "Overnight: runs into the next morning." else "", T.tiny, Modifier.padding(top = 6.dp))
+        }
+    }
+}
+
+/** Site rules: a domain through one network, or always the same exit. */
+@Composable
+private fun SiteRulesCard(store: Store, s: State) {
+    var editing by remember { mutableStateOf<Rule?>(null) }
+    Card {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) { CardTitle(R.drawable.ic_globe, "Site rules") }
+            Button("Add", { editing = Rule("", "", "same", false) }, small = true, variant = V.Ghost, icon = R.drawable.ic_plus, enabled = s.links.isNotEmpty(), tip = "Send a site and its subdomains through one network, or keep it on the same exit.")
+        }
+        Txt("For the in-app browser and apps using the proxy. Whole-phone mode looks names up first, so rules for names don't apply there.", T.xs)
+        for (r in s.rules) Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Txt(r.host, T.num(13.sp), maxLines = 1)
+                Txt(ruleText(r, s.links), T.xs, maxLines = 1)
+            }
+            IconBtn(R.drawable.ic_pencil, "Change this rule.", { editing = r })
+            IconBtn(R.drawable.ic_trash_2, "Remove this rule.", { store.act { Engine.call("remove_rule", args("id" to r.id)) } })
+        }
+    }
+    editing?.let { RuleSheet(store, s, it) { editing = null } }
+}
+
+private fun ruleText(r: Rule, links: List<Link>): String {
+    if (r.route == "same") return "Same exit"
+    val name = links.firstOrNull { it.id == r.route }?.name ?: "Removed network"
+    return if (r.fallback) "$name, others if it can't" else "$name only"
+}
+
+@Composable
+private fun RuleSheet(store: Store, s: State, initial: Rule, onClose: () -> Unit) {
+    var host by remember { mutableStateOf(initial.host) }
+    var route by remember { mutableStateOf(initial.route) }
+    var fallback by remember { mutableStateOf(initial.fallback) }
+    Sheet(onClose, if (initial.id.isEmpty()) "New site rule" else "Change site rule") {
+        Label("Site", help = "example.com also covers www.example.com and every other name ending in .example.com. An IP address matches only itself.")
+        Input(host, { host = it }, mono = true, placeholder = "example.com")
+        Spacer(Modifier.height(16.dp))
+        Label("Route")
+        val options = listOf("same" to "Same exit") + s.links.map { it.id to it.name }
+        for ((id, label) in options) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Check(route == id, { route = id }, if (id == "same") "Whichever network first carries this site keeps carrying it, for sites that tie a login to your address." else "Send this site through $label.", label)
+            Txt(label, T.body)
+        }
+        if (route != "same") {
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Check(fallback, { fallback = it }, "Off: while that network is paused, down or at its data limit, this site's connections fail instead of going elsewhere.", "Use other networks when it can't")
+                Txt("Use the other networks while it can't carry traffic", T.sm)
+            }
+        }
+        Button(
+            "Save", {
+                val r = if (route == "same") JSONObject().put("kind", "same") else JSONObject().put("kind", "link").put("id", route).put("fallback", fallback)
+                store.act("Rule saved", then = { onClose() }) {
+                    Engine.call("save_rule", args("id" to initial.id.ifEmpty { null }, "host" to host.trim(), "route" to r))
+                }
+            },
+            Modifier.fillMaxWidth().padding(top = 18.dp), V.Primary, enabled = host.isNotBlank(),
+        )
+    }
+}
+
 @Composable
 private fun BackgroundCard() {
     val ctx = LocalContext.current
@@ -186,47 +314,105 @@ private fun ProxyCard(store: Store, s: State) {
 @Composable
 private fun BackupCard(store: Store) {
     val ctx = LocalContext.current
-    var pending by remember { mutableStateOf<Pair<String, JSONObject>?>(null) }
+    var pending by remember { mutableStateOf<Pair<File, JSONObject>?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val stamp = remember { SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date()) }
+    DisposableEffect(Unit) {
+        onDispose { pending?.first?.delete() }
+    }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val tmp = File(ctx.cacheDir, "export.ttbackup")
         store.act(then = { v ->
-            withContext(Dispatchers.IO) { ctx.contentResolver.openOutputStream(uri)!!.use { o -> tmp.inputStream().use { it.copyTo(o) } }; tmp.delete() }
             val m = v as JSONObject
             store.toasts.ok("Saved ${m.optInt("networks")} networks and ${m.optInt("downloads")} downloads")
-        }) { Engine.call("export_settings", args("path" to tmp.absolutePath, "includeDownloads" to true)) }
+        }) {
+            withContext(Dispatchers.IO) {
+                val tmp = File.createTempFile("export-", ".ttbackup", ctx.cacheDir)
+                try {
+                    val result = Engine.callBlocking("export_settings", args("path" to tmp.absolutePath, "includeDownloads" to true))
+                    val output = ctx.contentResolver.openOutputStream(uri, "wt") ?: error("Couldn't open the backup destination")
+                    output.use { o -> tmp.inputStream().use { it.copyTo(o) } }
+                    result
+                } finally {
+                    tmp.delete()
+                }
+            }
+        }
     }
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        store.launch {
-            val f = File(ctx.cacheDir, "import.ttbackup")
-            val ok = withContext(Dispatchers.IO) { runCatching { ctx.contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { i.copyTo(it) } } }.isSuccess }
-            if (!ok) return@launch store.toasts.error("Couldn't read that file")
-            runCatching { Engine.call("inspect_backup", args("path" to f.absolutePath)) as JSONObject }
-                .onSuccess { pending = f.absolutePath to it }
-                .onFailure { store.toasts.error(it.message ?: "That isn't a TwinTunnel backup") }
+        if (uri == null || busy) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            var file: File? = null
+            try {
+                val tmp = File.createTempFile("import-", ".ttbackup", ctx.cacheDir)
+                file = tmp
+                val result = withContext(Dispatchers.IO) {
+                    val input = ctx.contentResolver.openInputStream(uri) ?: error("Couldn't open that backup")
+                    input.use { i ->
+                        // The engine allows 1 GiB of contents. Leave room for ZIP headers.
+                        tmp.outputStream().use { i.copyImportTo(it, 1056 shl 20, "That backup is too large") }
+                    }
+                    Engine.callBlocking("inspect_backup", args("path" to tmp.absolutePath)) as JSONObject
+                }
+                pending = tmp to result
+                file = null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                store.toasts.error(e.message ?: "Couldn't read that backup")
+            } finally {
+                file?.delete()
+                busy = false
+            }
         }
     }
     Card {
         CardTitle(R.drawable.ic_archive_restore, "Backup")
-        Txt("Your networks (with their VPN keys), settings and download list in one .ttbackup file. Works between the phone and the PC.", T.xsMuted, Modifier.padding(bottom = 12.dp))
+        Txt("The unencrypted .ttbackup file includes networks, VPN keys, settings and download details. Keep it private. Restore on the same platform to keep download paths.", T.xsMuted, Modifier.padding(bottom = 12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button("Export", { export.launch("TwinTunnel-settings-$stamp.ttbackup") }, icon = R.drawable.ic_download, small = true, tip = "Save everything to a file. It holds private keys: keep it to yourself.")
-            Button("Import", { import.launch(arrayOf("*/*")) }, icon = R.drawable.ic_upload, small = true, tip = "Replace this app's networks and settings with a backup. What's here now is saved first.")
+            Button("Import", { import.launch(arrayOf("*/*")) }, icon = R.drawable.ic_upload, small = true, enabled = !busy && pending == null, tip = "Replace this app's networks and settings with a backup. What's here now is saved first.")
         }
     }
-    pending?.let { (path, m) ->
+    pending?.let { (file, m) ->
+        val omitted = m.optInt("recoveryOmissions")
+        val queue = when {
+            !m.optBoolean("includesDownloads") -> "Your current download list will be kept."
+            m.optInt("downloads") == 0 -> "The backup has an empty download list. It will clear your current list."
+            else -> "Your download list will be replaced with ${m.optInt("downloads")} saved downloads."
+        }
+        val warning = if (omitted > 0) {
+            " Partial recovery only. The copy will omit $omitted current network(s) with missing or unreadable VPN configs."
+        } else ""
         Confirm(
             "Restore this backup?",
-            "${m.optInt("networks")} networks and ${m.optInt("downloads")} downloads from TwinTunnel ${m.optString("version")}. What's here now is saved first, then the app restarts. " +
-                "Networks made on a PC point at its connections (like \"Ethernet\"), so on the phone they show as not connected: add Wi-Fi and mobile data again here.",
+            "Replace your settings and networks with ${m.optInt("networks")} networks from TwinTunnel ${m.optString("version")}. $queue " +
+                "TwinTunnel first saves and verifies an unencrypted recovery copy in its backups folder.$warning " +
+                "Restart to finish. PC profiles may need to be set up again for Wi-Fi and mobile data.",
             "Restore", {
-                store.act(then = { restart(ctx) }) {
-                    Engine.call("import_settings", args("path" to path))
-                    Prefs(ctx).downloadDirSet = false // the PC's folder means nothing here
+                busy = true
+                pending = null
+                store.restoring = true
+                store.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            Engine.callBlocking("import_settings", args("path" to file.absolutePath, "recoveryOmissions" to omitted))
+                            Prefs(ctx).downloadDirSet = false
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        store.toasts.error(e.message ?: "Couldn't restore the backup")
+                    } finally {
+                        file.delete()
+                        busy = false
+                        store.restoring = false
+                    }
+                    store.refresh()
                 }
-            }, { pending = null }, danger = false,
+            }, { pending?.first?.delete(); pending = null }, danger = omitted > 0,
         )
     }
 }
@@ -234,27 +420,27 @@ private fun BackupCard(store: Store) {
 /** A clean start in a new process: the engine reads everything again. */
 fun restart(ctx: Context) {
     Native.save()
-    val i = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName) ?: return
-    ctx.startActivity(Intent.makeRestartActivityTask(i.component))
+    val component = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)?.component ?: error("Couldn't restart TwinTunnel")
+    ctx.startActivity(Intent.makeRestartActivityTask(component))
     Runtime.getRuntime().exit(0)
 }
 
 @Composable
 private fun AboutCard(store: Store) {
     val ctx = LocalContext.current
-    var logSize by remember { mutableStateOf(0L) }
-    LaunchedEffect(Unit) { logSize = File(Engine.logDir(ctx), "twintunnel.log").length() }
     Card {
         CardTitle(R.drawable.ic_scroll_text, "TwinTunnel ${BuildConfig.VERSION_NAME}")
-        Txt("The log helps find out why a network or download misbehaves. It holds no keys or passwords.", T.xsMuted, Modifier.padding(bottom = 12.dp))
+        Txt("Share a snapshot of memory use, threads, handles, network count and active connection count. Your local log stays on this device.", T.xsMuted, Modifier.padding(bottom = 12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button("Share log", {
-                val f = File(Engine.logDir(ctx), "twintunnel.log")
-                if (!f.exists()) return@Button store.toasts.error("No log yet")
-                val copy = File(File(ctx.cacheDir, "share").apply { mkdirs() }, "twintunnel.log").also { f.copyTo(it, true) }
-                val uri = FileProvider.getUriForFile(ctx, "app.twintunnel.files", copy)
-                ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share log"))
-            }, icon = R.drawable.ic_share_2, small = true, tip = "Send the log (${bytes(logSize)}) to yourself or to whoever helps you.")
+            Button("Share diagnostics", {
+                store.act(then = {
+                    val report = File(ctx.filesDir, "twintunnel-diagnostics.txt")
+                    val uri = FileProvider.getUriForFile(ctx, "app.twintunnel.files", report)
+                    val intent = Intent(Intent.ACTION_SEND).setType("text/plain")
+                        .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    ctx.startActivity(Intent.createChooser(intent, "Share diagnostics"))
+                }) { Engine.call("share_diagnostics") }
+            }, icon = R.drawable.ic_share_2, small = true, tip = "Choose who receives a text file with current app counters.")
             Button("Quit", {
                 ctx.startService(Intent(ctx, EngineService::class.java).setAction(EngineService.QUIT))
             }, icon = R.drawable.ic_power, small = true, variant = V.Danger, tip = "Stop everything: tunnels, downloads, whole-phone mode and the proxy. Open the app again to start.")

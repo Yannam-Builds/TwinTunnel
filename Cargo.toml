@@ -1,8 +1,10 @@
 [workspace]
-members = ["core", "app/src-tauri", "android/jni"]
+members = ["core", "search", "app/src-tauri", "android/jni"]
 resolver = "2"
 
 [patch.crates-io]
+# Upstream's ringbuf 0.5.2 fix. Drop when a patched uTP release is available.
+librqbit-utp = { git = "https://github.com/ikatson/librqbit-utp.git", rev = "f119a999657d66fe2c2322613428241ce8a69f23" }
 librqbit = { path = "vendor/librqbit" }
 librqbit-tracker-comms = { path = "vendor/librqbit-tracker-comms" }
 ipstack = { path = "vendor/ipstack" }

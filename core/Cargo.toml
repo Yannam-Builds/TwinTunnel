@@ -1,6 +1,6 @@
 [package]
 name = "ttcore"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2024"
 
 [dependencies]
@@ -14,23 +14,48 @@ hex = "0.4.3"
 if-addrs = "0.15.0"
 librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] }
 rand = "0.10.4"
+ring = "0.17.14"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "socks", "stream", "http2"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
-smoltcp = { version = "0.14", default-features = false, features = ["std", "alloc", "async", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp", "socket-udp", "log"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+smoltcp = { version = "0.14", default-features = false, features = ["std", "alloc", "async", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp", "socket-udp", "log", "proto-ipv4-fragmentation", "fragmentation-buffer-size-4096", "reassembly-buffer-size-4096", "reassembly-buffer-count-8"] }
 socket2 = { version = "0.6.5", features = ["all"] }
-socks5-impl = { version = "=0.10.3", default-features = false }
+# batched UDP: many datagrams per system call (GRO/GSO, recvmmsg; Windows URO/USO)
+quinn-udp = { version = "0.5.16", default-features = false }
+# downloads talk HTTP over connections opened straight into the tunnels (no loopback proxy hop)
+hyper = { version = "1", default-features = false, features = ["client", "http1", "http2"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["client-legacy", "http1", "http2", "tokio"] }
+hyper-rustls = { version = "0.27.10", default-features = false, features = ["http1", "http2", "ring", "webpki-roots", "tls12"] }
+http = "1"
+http-body-util = "0.1.5"
+tower-service = "0.3.3"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-util = "0.7.20"
 tracing = "0.1.44"
-tun2proxy = { version = "0.8", default-features = false }
 url = "2.5.9"
 uuid = { version = "1.29.3", features = ["v4"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+ttsearch = { path = "../search", optional = true }
+
+[features]
+# Personal builds only: torrent search (crate ttsearch, not part of the public project).
+search = ["dep:ttsearch"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+tun2proxy = { version = "0.8", default-features = false }
+socks5-impl = { version = "=0.10.3", default-features = false }
+
+# The virtual adapter for routing other programs (Android's comes from its VPN service).
+[target.'cfg(not(target_os = "android"))'.dependencies]
+tun = { version = "0.8.15", features = ["async"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry"] }
+windows-sys = { version = "0.59", features = ["Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_Diagnostics_ToolHelp", "Win32_Security", "Win32_System_IO", "Win32_NetworkManagement_WindowsFilteringPlatform", "Win32_System_Rpc"] }
 
 [dev-dependencies]
-sha2 = "0.11.3"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

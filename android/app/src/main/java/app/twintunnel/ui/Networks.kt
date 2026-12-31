@@ -37,8 +37,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import app.twintunnel.Engine
+import app.twintunnel.EngineError
 import app.twintunnel.R
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 @Composable
@@ -90,6 +94,8 @@ fun Networks(store: Store, s: State) {
     if (adding) AddNetwork(store, s) { adding = false }
 }
 
+private fun trimMbps(d: Double) = if (d == Math.floor(d)) d.toLong().toString() else d.toString()
+
 fun adapterIcon(kind: String?) = when (kind) {
     "phone" -> R.drawable.ic_smartphone
     "wifi" -> R.drawable.ic_wifi
@@ -101,6 +107,8 @@ private fun NetworkCard(store: Store, l: Link, share: Float) {
     val ctx = LocalContext.current
     var removing by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
+    val backupBusy = l.backup && store.s?.backupInUse == true && l.usable
     val patch = { p: JSONObject -> store.act { Engine.call("update_network", p.put("id", l.id)) } }
     Box(Modifier.alpha(if (l.enabled) 1f else 0.55f)) {
         Card(accent = l.color) {
@@ -122,6 +130,7 @@ private fun NetworkCard(store: Store, l: Link, share: Float) {
                 Menu(
                     R.drawable.ic_ellipsis, "More options for this network",
                     buildList {
+                        add(MenuItem("Settings", "Main or backup, a monthly data limit, speed limits, hotspot battery saving.", R.drawable.ic_sliders_horizontal) { editing = true })
                         add(MenuItem("Rename", "Give this network another name.", R.drawable.ic_pencil) { renaming = true })
                         add("-"); add("Share of new connections")
                         for (w in listOf(0.5, 1.0, 2.0, 3.0)) add(
@@ -161,9 +170,21 @@ private fun NetworkCard(store: Store, l: Link, share: Float) {
                 Tip(if (l.vpn) "This network's traffic goes inside its own ${l.provider} tunnel${l.endpoint?.let { " (server $it)" } ?: ""}." else "No VPN: traffic on this network uses your real address.") {
                     Pill(if (l.vpn) l.provider else "No VPN", if (l.vpn) C.fg else C.amberSoft, if (l.vpn) R.drawable.ic_shield_check else R.drawable.ic_globe)
                 }
+                if (l.backup) {
+                    Spacer(Modifier.width(6.dp))
+                    Tip(if (backupBusy) "Backup, carrying traffic now: no main network can." else "Backup: stands by, and carries traffic only while no main network can.") {
+                        Pill(if (backupBusy) "In use" else "Backup", if (backupBusy) C.amberSoft else C.muted, R.drawable.ic_life_buoy)
+                    }
+                }
+                if (l.downMbps != null || l.upMbps != null) {
+                    Spacer(Modifier.width(6.dp))
+                    Tip("Speed limit: ${l.downMbps?.let { "${trimMbps(it)} Mbit/s down" } ?: "no download limit"}, ${l.upMbps?.let { "${trimMbps(it)} Mbit/s up" } ?: "no upload limit"}. Change it in this network's settings.") {
+                        Pill(listOfNotNull(l.downMbps?.let { "↓${trimMbps(it)}" }, l.upMbps?.let { "↑${trimMbps(it)}" }).joinToString(" "), C.muted, R.drawable.ic_gauge)
+                    }
+                }
                 Spacer(Modifier.width(10.dp))
                 Tip(stateText(l)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) { StateDot(l); Spacer(Modifier.width(6.dp)); Txt(STATE_LABEL[l.state] ?: l.state, T.xsMuted) }
+                    Row(verticalAlignment = Alignment.CenterVertically) { StateDot(l); Spacer(Modifier.width(6.dp)); Txt(STATE_LABEL[l.state] ?: l.state, T.xsMuted, maxLines = 1) }
                 }
             }
             if (l.state == "error" && l.detail != null) Txt(l.detail, T.xs, Modifier.padding(top = 6.dp), maxLines = 3, color = C.bad)
@@ -174,6 +195,7 @@ private fun NetworkCard(store: Store, l: Link, share: Float) {
                 Stat("Upload", uv, uu, "Upload speed through this network right now.", Modifier.weight(1f), R.drawable.ic_arrow_up)
                 Stat("Connections", l.active.toString(), "${l.total} total", "Connections open through this network now, and how many it has carried in total.", Modifier.weight(1f))
             }
+            if (l.budget?.limit != null) BudgetBar(l)
             Tip("This network delivered ${(share * 100).toInt()}% of the current download speed. ${bytes(l.downTotal)} received since the app started.", Modifier.padding(top = 14.dp)) {
                 Column {
                     Row {
@@ -190,6 +212,7 @@ private fun NetworkCard(store: Store, l: Link, share: Float) {
         if (l.vpn) "Its tunnel stops and its WireGuard config is deleted from TwinTunnel. If you made it with the WARP button, that WARP account is gone with it." else "This network will no longer be used.",
         "Remove", { store.act("Removed ${l.name}") { Engine.call("remove_network", args("id" to l.id)) } }, { removing = false },
     )
+    if (editing) NetworkSettingsSheet(store, l) { editing = false }
     if (renaming) {
         var name by remember { mutableStateOf(l.name) }
         Sheet({ renaming = false }, "Rename network") {
@@ -254,10 +277,21 @@ private fun AddNetwork(store: Store, s: State, onClose: () -> Unit) {
     var mode by remember { mutableStateOf(Mode.Warp) }
     var conf by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var reading by remember { mutableStateOf(false) }
     val confOk = Regex("""\[Interface\][\s\S]*PrivateKey[\s\S]*\[Peer\][\s\S]*Endpoint""", RegexOption.IGNORE_CASE).containsMatchIn(conf)
-    val ready = name.isNotBlank() && adapter.isNotEmpty() && (mode != Mode.File || confOk) && !busy
+    val ready = name.isNotBlank() && adapter.isNotEmpty() && (mode != Mode.File || confOk && !reading) && !busy
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) conf = runCatching { ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() } }.getOrDefault("")
+        if (uri != null && !reading) {
+            reading = true
+            store.act(then = { conf = it as String }) {
+                withContext(Dispatchers.IO) {
+                    val input = ctx.contentResolver.openInputStream(uri) ?: throw EngineError("Couldn't open that file")
+                    val out = ByteArrayOutputStream()
+                    input.use { it.copyImportTo(out, 1 shl 20, "WireGuard files must be 1 MiB or smaller") }
+                    out.toString("UTF-8")
+                }
+            }.invokeOnCompletion { reading = false }
+        }
     }
     val chosen = s.adapters.firstOrNull { it.name == adapter }
 
@@ -313,7 +347,7 @@ private fun AddNetwork(store: Store, s: State, onClose: () -> Unit) {
             Label("WireGuard config", help = "A standard WireGuard .conf file. It starts with [Interface] and contains a PrivateKey and a [Peer] Endpoint.")
             Input(conf, { conf = it }, mono = true, singleLine = false, minLines = 6, placeholder = "[Interface]\nPrivateKey = …\nAddress = …\n\n[Peer]\nPublicKey = …\nEndpoint = …")
             Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button("Open .conf", { pick.launch(arrayOf("*/*")) }, icon = R.drawable.ic_file_up, small = true, tip = "Choose a .conf file from this phone.")
+                Button("Open .conf", { pick.launch(arrayOf("*/*")) }, icon = R.drawable.ic_file_up, small = true, enabled = !reading, tip = "Choose a .conf file from this phone.")
                 Button("Paste", {
                     val clip = ctx.getSystemService(ClipboardManager::class.java).primaryClip
                     conf = clip?.getItemAt(0)?.coerceToText(ctx)?.toString() ?: conf

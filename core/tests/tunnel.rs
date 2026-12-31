@@ -11,7 +11,7 @@ async fn tunnel() -> Option<Tunnel> {
     let conf = WgConf::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
     let pin = Pin { index, name: iface };
     let ep = ttcore::wg::resolve_endpoint(&conf.endpoint, &pin).await.unwrap();
-    let t = Tunnel::start("test", &conf, ep, &pin).await.unwrap();
+    let t = Tunnel::start("test", &conf, ep, &pin, None).await.unwrap();
     t.wait_ready(Duration::from_secs(5)).await.unwrap();
     Some(t)
 }

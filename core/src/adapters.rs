@@ -24,6 +24,10 @@ pub struct Adapter {
     pub kind: Kind,
     /// Has a default gateway, i.e. probably reaches the internet.
     pub gateway: bool,
+    /// The connection's identity for data budgets: the OS's own id of the adapter, stable across
+    /// renames, restarts and address changes (Windows: adapter GUID; Linux: MAC address; Android:
+    /// the transport, so every mobile-data network on the phone shares one budget).
+    pub key: String,
 }
 
 impl Adapter {
@@ -63,8 +67,13 @@ fn classify(name: &str, description: &str, wifi: bool) -> Kind {
     }
 }
 
-#[cfg(windows)]
 pub fn list() -> Vec<Adapter> {
+    list_checked().unwrap_or_default()
+}
+
+#[cfg(windows)]
+pub(crate) fn list_checked() -> std::io::Result<Vec<Adapter>> {
+    use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_NO_DATA, NO_ERROR};
     use windows_sys::Win32::NetworkManagement::IpHelper::*;
     use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
     use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_UNSPEC, SOCKADDR_IN};
@@ -92,12 +101,15 @@ pub fn list() -> Vec<Adapter> {
         rc = unsafe {
             GetAdaptersAddresses(AF_UNSPEC as u32, flags, std::ptr::null(), buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH, &mut size)
         };
-        if rc != 111 {
-            break; // 111 = ERROR_BUFFER_OVERFLOW: size now holds what's needed
+        if rc != ERROR_BUFFER_OVERFLOW {
+            break; // size now holds what is needed
         }
     }
-    if rc != 0 {
-        return vec![];
+    if rc == ERROR_NO_DATA {
+        return Ok(vec![]);
+    }
+    if rc != NO_ERROR {
+        return Err(std::io::Error::from_raw_os_error(rc as i32));
     }
     let mut out = vec![];
     let mut p = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
@@ -140,9 +152,16 @@ pub fn list() -> Vec<Adapter> {
         }
         let index = unsafe { a.Anonymous1.Anonymous.IfIndex };
         let kind = classify(&name, &description, a.IfType == 71);
-        out.push(Adapter { name, description, index, ipv4, kind, gateway });
+        let guid = if a.AdapterName.is_null() {
+            String::new()
+        } else {
+            // SAFETY: a NUL-terminated ANSI string that lives as long as `buf`.
+            unsafe { std::ffi::CStr::from_ptr(a.AdapterName as *const std::ffi::c_char) }.to_string_lossy().into_owned()
+        };
+        let key = if guid.is_empty() { format!("win-name:{name}") } else { format!("win:{guid}") };
+        out.push(Adapter { name, description, index, ipv4, kind, gateway, key });
     }
-    out
+    Ok(out)
 }
 
 /// Android: the networks the app's Kotlin side keeps open (Wi-Fi, mobile data, USB Ethernet),
@@ -168,8 +187,8 @@ pub fn handle_of(name: &str) -> Option<u64> {
 }
 
 #[cfg(target_os = "android")]
-pub fn list() -> Vec<Adapter> {
-    PLATFORM
+pub(crate) fn list_checked() -> std::io::Result<Vec<Adapter>> {
+    Ok(PLATFORM
         .read()
         .unwrap()
         .iter()
@@ -183,12 +202,18 @@ pub fn list() -> Vec<Adapter> {
             ipv4: n.ipv4.unwrap_or(Ipv4Addr::UNSPECIFIED),
             kind: n.kind,
             gateway: true,
+            key: format!("android:{}", match n.kind {
+                Kind::Phone => "mobile",
+                Kind::Wifi => "wifi",
+                Kind::Ethernet => "ethernet",
+                Kind::Other => "other",
+            }),
         })
-        .collect()
+        .collect())
 }
 
 #[cfg(all(not(windows), not(target_os = "android")))]
-pub fn list() -> Vec<Adapter> {
+pub(crate) fn list_checked() -> std::io::Result<Vec<Adapter>> {
     let gateways: Vec<String> = std::fs::read_to_string("/proc/net/route")
         .unwrap_or_default()
         .lines()
@@ -199,7 +224,7 @@ pub fn list() -> Vec<Adapter> {
         })
         .collect();
     let mut out: Vec<Adapter> = vec![];
-    for i in if_addrs::get_if_addrs().unwrap_or_default() {
+    for i in if_addrs::get_if_addrs()? {
         let std::net::IpAddr::V4(ip) = i.ip() else { continue };
         if i.is_loopback() || ip.is_link_local() || out.iter().any(|a| a.name == i.name) {
             continue;
@@ -213,7 +238,10 @@ pub fn list() -> Vec<Adapter> {
             .and_then(|s| s.trim().parse().ok())
             .unwrap_or(0);
         let wifi = std::path::Path::new(&format!("/sys/class/net/{}/wireless", i.name)).exists();
+        let mac = std::fs::read_to_string(format!("/sys/class/net/{}/address", i.name)).unwrap_or_default().trim().to_string();
+        let key = if mac.is_empty() || mac == "00:00:00:00:00:00" { format!("linux-name:{}", i.name) } else { format!("linux:{mac}") };
         out.push(Adapter {
+            key,
             kind: classify(&i.name, &description, wifi),
             description: description.lines().find_map(|l| l.strip_prefix("DRIVER=")).unwrap_or("").to_string(),
             gateway: gateways.contains(&i.name),
@@ -222,7 +250,7 @@ pub fn list() -> Vec<Adapter> {
             ipv4: ip,
         });
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]

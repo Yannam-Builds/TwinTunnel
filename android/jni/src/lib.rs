@@ -1,10 +1,14 @@
 //! The Android app talks to the engine through five calls on `app.twintunnel.Native`. Everything
 //! else goes through `call`, the same command set the desktop app uses, so both stay in step.
 
+#[path = "../../../app/src-tauri/src/log_file.rs"]
+mod log_file;
+
 use jni::objects::{JClass, JString};
-use jni::sys::{jint, jstring};
+use jni::sys::{jboolean, jint, jstring};
 use jni::JNIEnv;
 use serde_json::{json, Value};
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -42,14 +46,9 @@ fn start(dir: PathBuf, log_dir: PathBuf) -> anyhow::Result<()> {
         return Ok(());
     }
     std::fs::create_dir_all(&dir)?;
-    // The log goes where `adb pull /sdcard/Android/data/app.twintunnel/files/twintunnel.log` and
-    // Settings > Share log can reach it. It holds no keys.
+    // The local log is private. Settings shares a separate report built from counters.
     std::fs::create_dir_all(&log_dir)?;
-    let path = log_dir.join("twintunnel.log");
-    if std::fs::metadata(&path).map(|m| m.len() > 4 << 20).unwrap_or(false) {
-        let _ = std::fs::rename(&path, log_dir.join("twintunnel.old.log"));
-    }
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    let log = log_file::LogFile::open(log_dir.join("twintunnel.log"), log_dir.join("twintunnel.old.log"), 4 << 20)?;
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::new("ttcore=info,ttjni=info,librqbit=info,librqbit_core=warn,librqbit::peer_connection=warn,warn"))
         .with_ansi(false)
@@ -88,8 +87,8 @@ pub extern "system" fn Java_app_twintunnel_Native_call(mut env: JNIEnv, _: JClas
         let Some(c) = CORE.get() else { return answer(Err(anyhow::anyhow!("the engine isn't running"))) };
         let args: Value = serde_json::from_str(&args).unwrap_or(json!({}));
         let r = c.rt.block_on(c.app.call(&cmd, args));
-        if let Err(e) = &r {
-            tracing::warn!("{cmd} failed: {e:#}");
+        if r.is_err() {
+            tracing::warn!("{cmd} failed");
         }
         answer(r)
     });
@@ -109,14 +108,14 @@ pub extern "system" fn Java_app_twintunnel_Native_setNetworks(mut env: JNIEnv, _
 /// Whole-phone mode: `fd` is the VPN service's virtual adapter (the engine closes it when done),
 /// or -1 to stop. `forget` stops it without remembering it as off (the phone took it away).
 #[no_mangle]
-pub extern "system" fn Java_app_twintunnel_Native_vpn(mut env: JNIEnv, _: JClass, fd: jint, forget: bool) -> jstring {
+pub extern "system" fn Java_app_twintunnel_Native_vpn(mut env: JNIEnv, _: JClass, fd: jint, forget: jboolean) -> jstring {
+    let fd = (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) });
     let r = guard(|| {
         let Some(c) = CORE.get() else { return "the engine isn't running".into() };
-        if fd < 0 {
-            c.rt.block_on(c.app.stop_vpn(!forget));
+        let Some(fd) = fd else {
+            c.rt.block_on(c.app.stop_vpn(forget == 0));
             return String::new();
-        }
-        let _g = c.rt.enter();
+        };
         match c.rt.block_on(c.app.start_vpn(fd)) {
             Ok(()) => String::new(),
             Err(e) => format!("{e:#}"),

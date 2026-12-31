@@ -15,8 +15,8 @@ manifests = {
         "browser_specific_settings": {"gecko": {
             "id": "extension@twintunnel.app",
             "strict_min_version": "121.0",
-            # Everything goes to the app on 127.0.0.1; nothing leaves the device.
-            "data_collection_permissions": {"required": ["none"]},
+            # The companion application is outside the browser, even on loopback.
+            "data_collection_permissions": {"required": ["browsingActivity", "websiteContent", "authenticationInfo"]},
         }},
     },
 }

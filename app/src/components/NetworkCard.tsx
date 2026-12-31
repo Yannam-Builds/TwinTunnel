@@ -1,10 +1,12 @@
 import { useState } from 'react'
-import { motion } from 'motion/react'
-import { ArrowDown, ArrowUp, Cable, Download, Globe, MoreHorizontal, Pencil, ShieldCheck, Smartphone, Trash2, Wifi } from 'lucide-react'
+
+import { ArrowDown, ArrowUp, Cable, Download, Gauge, Globe, LifeBuoy, MoreHorizontal, Pencil, ShieldCheck, SlidersHorizontal, Smartphone, Trash2, Wifi } from 'lucide-react'
+import { toast } from 'sonner'
 import type { AdapterKind, Link } from '../lib/api'
-import { bytes, call, PALETTE, rate } from '../lib/api'
-import { useAction } from '../lib/store'
+import { bytes, call, gb, PALETTE, rate, saveText } from '../lib/api'
+import { useAction, useStore } from '../lib/store'
 import { Button, Card, Confirm, Dialog, IconButton, Label, Menu, Switch, Tip, cn, inputCls } from './ui'
+import { NetworkSettingsDialog, resetText } from './NetworkSettings'
 
 export function AdapterIcon({ kind, className = 'size-4' }: { kind: AdapterKind | null; className?: string }) {
   if (kind === 'phone') return <Smartphone className={className} />
@@ -24,6 +26,10 @@ export function stateText(l: Link): string {
       return l.vpn ? `Tunnel connected${l.handshakeAgeSec != null ? `, last handshake ${l.handshakeAgeSec}s ago` : ''}. Traffic on this network leaves with the VPN's address.` : 'Connected. Traffic on this network uses your real address.'
     case 'no_internet':
       return 'Connected, but a test connection through it failed. It is used only if no other network works.'
+    case 'capped':
+      return l.budget?.broken
+        ? 'Its usage records couldn’t be read, so its connection is blocked until you reset the counter in its settings.'
+        : `Its connection used up its data limit. Nothing goes over it until ${l.budget ? resetText(l.budget.nextReset) : 'the reset'}, or until you raise the limit.`
     case 'error':
       return `Problem: ${l.state.detail ?? 'unknown'}`
   }
@@ -35,19 +41,26 @@ const LABEL: Record<Link['state']['kind'], string> = {
   connecting: 'Connecting',
   up: 'Connected',
   no_internet: 'No internet',
+  capped: 'Data limit reached',
   error: 'Problem',
 }
+
+const COLOR_NAMES = ['Blue', 'Pink', 'Green', 'Yellow', 'Purple', 'Orange']
 
 export function StateDot({ link }: { link: Link }) {
   const k = link.state.kind
   const color = k === 'up' ? 'bg-ok' : k === 'connecting' || k === 'no_internet' ? 'bg-amber-300' : k === 'paused' ? 'bg-faint' : 'bg-bad'
-  return <span className={cn('size-2 shrink-0 rounded-full', color)} style={k === 'up' ? { animation: 'pulse-dot 2.4s ease-in-out infinite' } : undefined} />
+  return <span className={cn('size-2 shrink-0 rounded-full', color)} />
 }
 
 export function NetworkCard({ link, share }: { link: Link; share: number }) {
   const act = useAction()
+  const { s: st } = useStore()
   const [removing, setRemoving] = useState(false)
   const [renaming, setRenaming] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const backupBusy = link.priority === 'backup' && !!st?.backupInUse && link.usable
+  const directBlocked = link.enabled && !!link.adapterIp && !link.vpn && st && !st.settings.allowDirect && st.links.some((l) => l.vpn) && !st.apps.some((a) => a.enabled && a.networks.includes(link.id))
   const [name, setName] = useState(link.name)
   const d = rate(link.down)
   const u = rate(link.up)
@@ -56,16 +69,19 @@ export function NetworkCard({ link, share }: { link: Link; share: number }) {
   async function exportConf() {
     const r = await act(() => call<{ conf: string }>('export_conf', { id: link.id }))
     if (!r) return
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(new Blob([r.conf], { type: 'text/plain' }))
-    a.download = `${link.name}.conf`
-    a.click()
+    const saved = await act(() => saveText(`${link.name.replace(/[<>:"/\\|?*]/g, '-')}.conf`, 'WireGuard config', 'conf', r.conf))
+    if (saved) toast.success('Config saved')
+  }
+
+  async function remove() {
+    const r = await act(() => call<{ warning: string | null }>('remove_network', { id: link.id }))
+    if (r?.warning) toast.error(r.warning)
+    else if (r) toast.success(`Removed ${link.name}`)
   }
 
   return (
-    <motion.div layout initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.97 }} transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }}>
+    <div>
       <Card className={cn('relative overflow-hidden p-5 transition-opacity duration-200', !link.enabled && 'opacity-55')}>
-        <div className="absolute inset-y-0 left-0 w-[3px]" style={{ background: link.color }} />
         <div className="flex items-start gap-3">
           <Tip content={`Adapter "${link.adapter}"${link.adapterIp ? ` (${link.adapterIp})` : ''}`}>
             <div className="grid size-9 shrink-0 place-items-center rounded-xl" style={{ background: link.color + '22', color: link.color }}>
@@ -83,13 +99,16 @@ export function NetworkCard({ link, share }: { link: Link; share: number }) {
             checked={link.enabled}
             onCheckedChange={(v) => patch({ enabled: v })}
             label={`Use ${link.name}`}
-            tip={link.enabled ? 'On: new connections may use this network. Switch off to pause it (open connections finish).' : 'Paused. Switch on to use this network again.'}
+            tip={link.enabled ? link.vpn ? 'Switch off to pause this network and interrupt its open VPN connections.' : 'Switch off to pause new connections. Open connections can finish.' : 'Paused. Switch on to use this network again.'}
           />
           <Menu.Root>
             <Menu.Trigger asChild>
               <IconButton tip="More options for this network"><MoreHorizontal className="size-4" /></IconButton>
             </Menu.Trigger>
             <Menu.Content>
+              <Menu.Item onSelect={() => setEditing(true)} tip="Main or backup, a monthly data limit, speed limits, hotspot battery saving.">
+                <SlidersHorizontal className="size-4" /> Settings…
+              </Menu.Item>
               <Menu.Item onSelect={() => { setName(link.name); setRenaming(true) }} tip="Give this network another name.">
                 <Pencil className="size-4" /> Rename
               </Menu.Item>
@@ -104,13 +123,11 @@ export function NetworkCard({ link, share }: { link: Link; share: number }) {
               ))}
               <Menu.Sep />
               <Menu.Label>Color</Menu.Label>
-              <div className="flex gap-1.5 px-2.5 pb-2 pt-0.5">
-                {PALETTE.map((c) => (
-                  <Tip key={c} content="Use this color for the network in charts and lists.">
-                    <button aria-label={`Color ${c}`} onClick={() => patch({ color: c })} className={cn('size-5 rounded-full ring-offset-2 ring-offset-surface-2 transition-transform active:scale-90', link.color === c && 'ring-2 ring-white/70')} style={{ background: c }} />
-                  </Tip>
+              <Menu.RadioGroup value={link.color} onValueChange={(color) => patch({ color })} className="flex gap-1.5 px-2.5 pb-2 pt-0.5">
+                {PALETTE.map((c, i) => (
+                  <Menu.RadioItem key={c} value={c} textValue={COLOR_NAMES[i]} aria-label={COLOR_NAMES[i]} tip={`Use ${COLOR_NAMES[i].toLowerCase()} for this network in charts and lists.`} className={cn('size-5 rounded-full ring-offset-2 ring-offset-surface-2 transition-transform active:scale-90', link.color === c && 'ring-2 ring-white/70')} style={{ background: c }} />
                 ))}
-              </div>
+              </Menu.RadioGroup>
               {link.vpn && (
                 <>
                   <Menu.Sep />
@@ -120,6 +137,9 @@ export function NetworkCard({ link, share }: { link: Link; share: number }) {
                 </>
               )}
               <Menu.Sep />
+              {(link.enabledInSettings ? link.temporarilyPaused ? [0] : [15, 60] : []).map(minutes => <Menu.Item key={minutes} onSelect={() => act(() => call('temporary_pause', { id: link.id, minutes }))} tip={minutes ? link.vpn ? 'Interrupt open VPN connections and pause this network until the timer ends.' : 'Pause new connections until the timer ends.' : 'End the temporary pause now.'}>
+                {minutes ? 'Pause for ' + minutes + ' min' : 'End temporary pause'}
+              </Menu.Item>)}
               <Menu.Item className="text-bad" onSelect={() => setRemoving(true)} tip="Remove this network and its tunnel.">
                 <Trash2 className="size-4" /> Remove
               </Menu.Item>
@@ -134,10 +154,25 @@ export function NetworkCard({ link, share }: { link: Link; share: number }) {
               {link.vpn ? link.provider : 'No VPN'}
             </span>
           </Tip>
-          <Tip content={stateText(link)}>
+          {link.priority === 'backup' && (
+            <Tip content={backupBusy ? 'Backup, carrying traffic now: no main network can.' : 'Backup: stands by, and carries traffic only while no main network can.'}>
+              <span className={cn('inline-flex items-center gap-1.5 rounded-full px-2 py-1 font-medium', backupBusy ? 'bg-amber-300/10 text-amber-200' : 'bg-white/[0.05] text-muted')}>
+                <LifeBuoy className="size-3.5" /> {backupBusy ? 'Backup in use' : 'Backup'}
+              </span>
+            </Tip>
+          )}
+          {(link.downMbps || link.upMbps) && (
+            <Tip content={`Speed limit: ${link.downMbps ? `${link.downMbps} Mbit/s down` : 'no download limit'}, ${link.upMbps ? `${link.upMbps} Mbit/s up` : 'no upload limit'}. Change it in this network's settings.`}>
+              <span className="num inline-flex items-center gap-1.5 rounded-full bg-white/[0.05] px-2 py-1 text-muted">
+                <Gauge className="size-3.5" />
+                {link.downMbps ? `↓${link.downMbps}` : ''}{link.downMbps && link.upMbps ? ' ' : ''}{link.upMbps ? `↑${link.upMbps}` : ''}
+              </span>
+            </Tip>
+          )}
+          <Tip content={directBlocked ? 'Direct traffic is off while VPN networks are configured.' : stateText(link)}>
             <span className="inline-flex items-center gap-1.5 text-muted">
               <StateDot link={link} />
-              {LABEL[link.state.kind]}
+              {directBlocked ? 'VPN required' : LABEL[link.state.kind]}
             </span>
           </Tip>
         </div>
@@ -148,6 +183,7 @@ export function NetworkCard({ link, share }: { link: Link; share: number }) {
           <Stat icon={<ArrowUp className="size-3.5" />} label="Upload" value={u.v} unit={u.u} tip="Upload speed through this network right now." />
           <Stat label="Connections" value={String(link.active)} unit={`${link.total} total`} tip="Connections open through this network now, and how many it has carried in total." />
         </div>
+        {link.budget?.limit && <BudgetBar link={link} />}
         <Tip content={`This network delivered ${Math.round(share * 100)}% of the current download speed. ${bytes(link.downTotal)} received since the app started.`}>
           <div className="mt-4">
             <div className="mb-1.5 flex justify-between text-[11px] text-faint">
@@ -155,7 +191,7 @@ export function NetworkCard({ link, share }: { link: Link; share: number }) {
               <span className="num">{Math.round(share * 100)}% · {bytes(link.downTotal)}</span>
             </div>
             <div className="h-1 overflow-hidden rounded-full bg-white/[0.06]">
-              <div className="h-full rounded-full transition-[width] duration-700 ease-out" style={{ width: `${share * 100}%`, background: link.color }} />
+              <div className="h-full origin-left rounded-full transition-transform duration-150 ease-out" style={{ transform: `scaleX(${share})`, background: link.color }} />
             </div>
           </div>
         </Tip>
@@ -165,30 +201,57 @@ export function NetworkCard({ link, share }: { link: Link; share: number }) {
         open={removing}
         onOpenChange={setRemoving}
         title={`Remove ${link.name}?`}
-        body={link.vpn ? 'Its tunnel stops and its WireGuard config is deleted from TwinTunnel. If you made it with the WARP button, that WARP account is gone with it.' : 'This network will no longer be used.'}
+        body={link.vpn ? 'TwinTunnel will stop this tunnel and delete its local WireGuard config. For WARP networks, this removes TwinTunnel’s access to the WARP account.' : 'This network will no longer be used.'}
         confirm="Remove"
-        onConfirm={() => act(() => call('remove_network', { id: link.id }), `Removed ${link.name}`)}
+        confirmTip="Remove this network from TwinTunnel."
+        onConfirm={remove}
       />
+      <NetworkSettingsDialog link={link} open={editing} onOpenChange={setEditing} />
       <Dialog open={renaming} onOpenChange={setRenaming} title="Rename network">
         <form
           onSubmit={async (e) => {
             e.preventDefault()
-            await patch({ name })
-            setRenaming(false)
+            if (await patch({ name })) setRenaming(false)
           }}
           className="space-y-4"
         >
           <div>
             <Label>Name</Label>
-            <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} maxLength={40} autoFocus />
+            <Tip content="Enter a new name for this network.">
+              <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} maxLength={40} autoFocus />
+            </Tip>
           </div>
           <div className="flex justify-end gap-2">
-            <Button type="button" variant="ghost" onClick={() => setRenaming(false)}>Cancel</Button>
-            <Button type="submit" variant="primary" disabled={!name.trim()}>Save</Button>
+            <Button type="button" variant="ghost" onClick={() => setRenaming(false)} tip="Close without renaming.">Cancel</Button>
+            <Button type="submit" variant="primary" disabled={!name.trim()} tip="Save the new network name.">Save</Button>
           </div>
         </form>
       </Dialog>
-    </motion.div>
+    </div>
+  )
+}
+
+/** This month's use of the connection's data limit. */
+function BudgetBar({ link }: { link: Link }) {
+  const b = link.budget!
+  const limit = b.limit!
+  const frac = Math.min(1, b.used / limit)
+  const tone = b.blocked ? 'bg-bad' : frac >= 0.8 ? 'bg-amber-300' : 'bg-fg/70'
+  const tip = b.broken
+    ? 'The usage records couldn’t be read, so this connection is blocked until you reset its counter (network settings).'
+    : `${gb(b.used)} of ${gb(limit)} GB used since the ${b.resetDay === 1 ? '1st' : `reset on day ${b.resetDay}`}. Starts over on ${resetText(b.nextReset)}.${b.shared > 1 ? ` Shared by the ${b.shared} networks on this connection.` : ''} Counts TwinTunnel’s own traffic only.`
+  return (
+    <Tip content={tip}>
+      <div className="mt-4">
+        <div className="mb-1.5 flex justify-between text-[11px] text-faint">
+          <span>{b.blocked ? (b.broken ? 'Blocked: usage records unreadable' : `Limit reached · resets ${resetText(b.nextReset)}`) : 'Data this month'}</span>
+          <span className="num">{gb(b.used)} / {gb(limit)} GB</span>
+        </div>
+        <div className="h-1 overflow-hidden rounded-full bg-white/[0.06]">
+          <div className={cn('h-full origin-left rounded-full transition-transform duration-150 ease-out', tone)} style={{ transform: `scaleX(${frac})` }} />
+        </div>
+      </div>
+    </Tip>
   )
 }
 

@@ -135,6 +135,8 @@ struct OpenedFileLocked {
     #[allow(unused)]
     path: PathBuf,
     fd: Option<File>,
+    /// Not opened yet: opened by the first read (if it exists) or created by the first write.
+    lazy: bool,
     #[cfg(windows)]
     tried_marking_sparse: bool,
 }
@@ -164,10 +166,50 @@ impl OpenedFile {
             file: RwLock::new(OpenedFileLocked {
                 path,
                 fd: Some(f),
+                lazy: false,
                 #[cfg(windows)]
                 tried_marking_sparse: false,
             }),
         }
+    }
+
+    /// A file that is only touched when it's needed.
+    pub fn new_lazy(path: PathBuf) -> Self {
+        Self {
+            file: RwLock::new(OpenedFileLocked {
+                path,
+                fd: None,
+                lazy: true,
+                #[cfg(windows)]
+                tried_marking_sparse: false,
+            }),
+        }
+    }
+
+    /// Opens a lazy file; `create` makes it (and its folder) if it isn't there.
+    pub fn ensure_open(&self, create: bool) -> anyhow::Result<()> {
+        {
+            let g = self.file.read();
+            if g.fd.is_some() || !g.lazy {
+                return Ok(());
+            }
+        }
+        let mut g = self.file.write();
+        if g.fd.is_none() && g.lazy {
+            if create && let Some(dir) = g.path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let f = std::fs::OpenOptions::new()
+                .create(create)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&g.path)
+                .with_context(|| format!("error opening {:?} in read/write mode", g.path))?;
+            g.fd = Some(f);
+            g.lazy = false;
+        }
+        Ok(())
     }
 
     pub fn new_dummy() -> Self {

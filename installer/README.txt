@@ -20,8 +20,8 @@ USING IT
 - Downloads: paste a link or magnet, or open a .torrent. Files are fetched in pieces over all
   networks at once; torrent peers spread across the tunnels. Trackers are contacted through the
   tunnels too.
-- Whole PC: routes every app (browser, games, Steam) through the tunnels. Needs administrator
-  rights; Windows asks once, then TwinTunnel restarts with them.
+- Whole PC: routes every app (browser, games, Steam) through the tunnels. It needs administrator
+  rights. Windows can remember your permission when the installation is protected.
 - Other apps: anything with a SOCKS5 proxy setting (qBittorrent) can use 127.0.0.1:1080.
 - Hover over any button, switch or menu entry to see what it does.
 
@@ -30,8 +30,8 @@ GOOD TO KNOW
   segmented downloads, Steam.
 - WARP and Surfshark have no port forwarding, so other torrent peers can't connect to you.
   Downloads still work; seeding is slower.
-- While any network has a VPN, networks without one stay unused unless you allow them in
-  Settings. A network whose tunnel is down carries nothing; it never falls back to your real IP.
+- While you have a VPN network, automatic routing uses VPN networks unless you allow direct
+  traffic in Settings. Program rules can also select a network that uses your real IP.
 - Settings and VPN keys are kept in %APPDATA%\app.twintunnel. Uninstalling leaves them, so a
   reinstall keeps your networks. Delete that folder to remove them.
 - Closing the window keeps TwinTunnel running in the tray. Quit from the tray icon.

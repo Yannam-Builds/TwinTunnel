@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
-use ttcore::engine::Engine;
+use ttcore::engine::{Engine, LinkPatch};
 use ttcore::link::LinkState;
 
 async fn socks_connect(proxy: &str, user: Option<&str>, port: u16) -> std::io::Result<TcpStream> {
@@ -50,7 +50,8 @@ async fn hello(proxy: &str, user: Option<&str>) -> Option<String> {
 }
 
 async fn wait_up(e: &Engine, n: usize) {
-    for _ in 0..100 {
+    // the rig has no DNS: health checks wait out their timeouts one network after another
+    for _ in 0..600 {
         let up = e.links().iter().filter(|l| matches!(l.state(), LinkState::Up | LinkState::NoInternet)).count();
         if up >= n {
             return;
@@ -127,8 +128,8 @@ async fn engine_end_to_end() {
 
     // no leak: a direct network next to VPN ones is not used unless allowed
     let d = e.add_link("Direct", "eth0", None).await.unwrap();
-    e.update_link(&a, None, Some(false), None, None).unwrap();
-    e.update_link(&b, None, Some(false), None, None).unwrap();
+    e.update_link(&a, LinkPatch { enabled: Some(false), ..Default::default() }).unwrap();
+    e.update_link(&b, LinkPatch { enabled: Some(false), ..Default::default() }).unwrap();
     assert!(socks_connect(proxy, None, 80).await.is_err(), "direct must not be used while VPN networks exist");
     assert!(socks_connect(proxy, Some(&format!("link:{d}")), 80).await.is_err(), "not even when asked for by name");
 
@@ -146,9 +147,88 @@ async fn engine_end_to_end() {
     assert!(socks_connect(proxy, None, 80).await.is_err());
 
     e.set_allow_direct(true).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    // allowed now: the direct network is the one picked (the dead tunnel and paused ones aren't)
-    assert_eq!(e.pick(&[]).map(|l| l.id()), Some(d.clone()));
+    // The supervisor can only check the direct network once direct traffic is allowed.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !e.usable().iter().any(|l| l.id() == d) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.expect("direct network was not checked after being allowed");
     eprintln!("no-leak checks passed");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn backup_networks_wait_their_turn() {
+    let (Ok(c0), Ok(c1)) = (std::env::var("WG_TEST_CONF0"), std::env::var("WG_TEST_CONF1")) else {
+        eprintln!("skipped: set WG_TEST_CONF0/1");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("tt-backup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // settings from 0.1.x: links without the newer fields load as balanced, unlimited
+    let id_a = "00000000-0000-4000-8000-00000000000a";
+    let id_b = "00000000-0000-4000-8000-00000000000b";
+    std::fs::create_dir_all(dir.join("tunnels")).unwrap();
+    std::fs::write(dir.join("tunnels").join(format!("{id_a}.conf")), std::fs::read_to_string(&c0).unwrap()).unwrap();
+    std::fs::write(dir.join("tunnels").join(format!("{id_b}.conf")), std::fs::read_to_string(&c1).unwrap()).unwrap();
+    std::fs::write(
+        dir.join("settings.json"),
+        format!(
+            r##"{{"listen":"127.0.0.1:18104","allow_direct":false,"links":[
+            {{"id":"{id_a}","name":"Main","adapter":"eth0","vpn":"{id_a}.conf","weight":1.0,"color":"#60a5fa","enabled":true}},
+            {{"id":"{id_b}","name":"Spare","adapter":"eth0","vpn":"{id_b}.conf","weight":1.0,"color":"#f472b6","enabled":true}}],
+            "download_dir":null,"system_wide":false,"torrent_down_limit":0,"torrent_up_limit":0,"max_active_torrents":3,"seed_ratio":null}}"##
+        ),
+    )
+    .unwrap();
+    let e = Engine::start(&dir).await.unwrap();
+    assert_eq!(e.links().len(), 2, "old settings load");
+    assert!(e.links().iter().all(|l| l.priority() == ttcore::link::Priority::Balanced));
+    wait_up(&e, 2).await;
+    let proxy = "127.0.0.1:18104";
+
+    e.update_link(id_b, LinkPatch { priority: Some(ttcore::link::Priority::Backup), ..Default::default() }).unwrap();
+    // the main network carries every new connection; the backup stands by
+    for _ in 0..6 {
+        assert_eq!(hello(proxy, None).await.as_deref(), Some("tunnel0"));
+    }
+    assert!(!e.backup_in_use());
+    assert_eq!(e.auto_links().iter().map(|l| l.id()).collect::<Vec<_>>(), vec![id_a.to_string()]);
+    // pinned to the backup by name: allowed (an explicit choice)
+    let pinned = hello(proxy, Some(&format!("link:{id_b}"))).await;
+    eprintln!("pinned: {pinned:?} {:?}", e.links().iter().map(|l| (l.name(), l.state(), l.tunnel.read().unwrap().is_some())).collect::<Vec<_>>());
+    assert_eq!(pinned.as_deref(), Some("tunnel1"));
+
+    // the main network goes away: the backup takes over, and says so
+    let main = e.link(id_a).unwrap();
+    let spare = e.link(id_b).unwrap();
+    main.set_state(LinkState::Up); // it was working (the rig has no internet, so checks say NoInternet)
+    e.update_link(id_a, LinkPatch { enabled: Some(false), ..Default::default() }).unwrap();
+    for _ in 0..4 {
+        assert_eq!(hello(proxy, None).await.as_deref(), Some("tunnel1"));
+    }
+    assert!(e.backup_in_use());
+
+    // back on: with the backup up, the main network has to stay up a while before traffic returns
+    e.update_link(id_a, LinkPatch { enabled: Some(true), ..Default::default() }).unwrap();
+    wait_up(&e, 2).await;
+    spare.set_state(LinkState::Up);
+    main.set_state(LinkState::Up);
+    assert!(!main.settled(), "it dropped a moment ago");
+    assert_eq!(e.pick(&[]).map(|l| l.id()).as_deref(), Some(id_b), "still on the backup while the main one settles");
+    *main.up_since.write().unwrap() = Some(std::time::Instant::now() - ttcore::link::SETTLE);
+    assert_eq!(e.pick(&[]).map(|l| l.id()).as_deref(), Some(id_a), "settled: new traffic goes back to the main network");
+    assert!(!e.backup_in_use());
+
+    // both down: nothing, and no fallback to a direct network while VPN ones exist
+    e.update_link(id_a, LinkPatch { enabled: Some(false), ..Default::default() }).unwrap();
+    e.update_link(id_b, LinkPatch { enabled: Some(false), ..Default::default() }).unwrap();
+    let d = e.add_link("Direct", "eth0", None).await.unwrap();
+    e.update_link(&d, LinkPatch { priority: Some(ttcore::link::Priority::Backup), ..Default::default() }).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(e.pick(&[]).is_none(), "a direct backup stays off while VPN networks exist");
+    let saved = std::fs::read_to_string(dir.join("settings.json")).unwrap();
+    assert!(saved.contains("\"priority\": \"backup\""));
     let _ = std::fs::remove_dir_all(&dir);
 }

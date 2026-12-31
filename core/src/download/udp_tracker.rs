@@ -1,8 +1,8 @@
-//! UDP tracker announces (BEP 15), sent through a link, so a torrent's trackers only ever see a
-//! VPN address. librqbit's own UDP tracker client would announce outside the proxy.
+//! UDP tracker announces (BEP 15), sent through the job's chosen link. The caller resolves the
+//! tracker on that link. librqbit's UDP tracker client would announce outside the proxy.
 
 use crate::link::Link;
-use anyhow::{anyhow, bail, Result};
+use anyhow::{bail, Result};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
@@ -15,15 +15,14 @@ pub struct Announce {
 }
 
 /// Returns the peers the tracker gave and how long until the next announce.
-pub async fn announce(link: &Link, tracker: &url::Url, a: &Announce) -> Result<(Vec<SocketAddr>, Duration)> {
-    let host = tracker.host_str().ok_or_else(|| anyhow!("tracker has no host"))?;
-    let port = tracker.port().ok_or_else(|| anyhow!("udp tracker needs a port"))?;
-    let ip = link.resolve(host).await?;
-    if !ip.is_ipv4() {
+pub async fn announce(link: &Link, to: SocketAddr, a: &Announce) -> Result<(Vec<SocketAddr>, Duration)> {
+    if !to.is_ipv4() {
         bail!("IPv6 tracker");
     }
-    let to = SocketAddr::new(ip, port);
-    let sock = link.udp()?;
+    announce_on(link.udp()?, to, a).await
+}
+
+pub(super) async fn announce_on(sock: crate::link::Datagram, to: SocketAddr, a: &Announce) -> Result<(Vec<SocketAddr>, Duration)> {
     let mut buf = vec![0u8; 4096];
 
     async fn exchange(sock: &crate::link::Datagram, to: SocketAddr, req: &[u8], tx: u32, buf: &mut [u8]) -> Result<usize> {

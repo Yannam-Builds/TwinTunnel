@@ -11,7 +11,7 @@ export CC_aarch64_linux_android=aarch64-linux-android29-clang
 export AR_aarch64_linux_android=llvm-ar
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=aarch64-linux-android29-clang
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$here/../target-android}"
-cargo build --release -p ttjni --target aarch64-linux-android
+cargo build --locked --release -p ttjni --target aarch64-linux-android
 mkdir -p "$here/app/src/main/jniLibs/arm64-v8a"
 cp "$CARGO_TARGET_DIR/aarch64-linux-android/release/libttjni.so" "$here/app/src/main/jniLibs/arm64-v8a/"
 ls -la "$here/app/src/main/jniLibs/arm64-v8a/libttjni.so"

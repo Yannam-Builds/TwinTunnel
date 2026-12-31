@@ -4,7 +4,7 @@
 
 use serde::Deserialize;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Cookie {
     pub name: String,
     pub value: String,
@@ -21,11 +21,13 @@ fn slash() -> String {
     "/".into()
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct Extra {
     #[serde(default)]
     pub cookies: Vec<Cookie>,
     pub referer: Option<String>,
+    #[serde(default, rename = "requestUrl")]
+    pub request_url: Option<String>,
     #[serde(rename = "userAgent")]
     pub user_agent: Option<String>,
 }
@@ -57,8 +59,21 @@ impl Extra {
         Some(self)
     }
 
+    fn matches_request(&self, url: &url::Url) -> bool {
+        self.request_url.as_deref().is_none_or(|original| {
+            let Ok(mut original) = url::Url::parse(original) else { return false };
+            let mut url = url.clone();
+            original.set_fragment(None);
+            url.set_fragment(None);
+            original == url
+        })
+    }
+
     /// The Cookie header for a URL (RFC 6265 section 5.4), or None.
     pub fn cookie_header(&self, url: &url::Url) -> Option<String> {
+        if !self.matches_request(url) {
+            return None;
+        }
         let host = url.host_str()?.to_lowercase();
         let path = if url.path().is_empty() { "/" } else { url.path() };
         let mut hits: Vec<&Cookie> = self
@@ -79,20 +94,14 @@ impl Extra {
     }
 }
 
-/// Adds the browser's cookie and referrer to a request. reqwest drops the Cookie header itself when
-/// a redirect leaves the host, and each later request here gets only the cookies that match it.
-pub fn apply(rb: reqwest::RequestBuilder, url: &str, extra: Option<&Extra>) -> reqwest::RequestBuilder {
-    let Some(x) = extra else { return rb };
-    let mut rb = rb;
-    if let Ok(u) = url::Url::parse(url) {
-        if let Some(c) = x.cookie_header(&u) {
-            rb = rb.header(reqwest::header::COOKIE, c);
-        }
+pub(super) fn restrict_referer(referer: &mut Option<url::Url>, target: &url::Url, previous: Option<&url::Url>) {
+    let Some(r) = referer else { return };
+    if target.scheme() == "http" && (r.scheme() == "https" || previous.is_some_and(|p| p.scheme() == "https")) {
+        *referer = None;
+    } else if r.origin() != target.origin() || previous.is_some_and(|p| p.origin() != target.origin()) {
+        r.set_path("/");
+        r.set_query(None);
     }
-    if let Some(r) = &x.referer {
-        rb = rb.header(reqwest::header::REFERER, r);
-    }
-    rb
 }
 
 #[cfg(test)]
@@ -112,12 +121,41 @@ mod tests {
     }
 
     #[test]
+    fn webview_cookies_only_match_the_original_request() {
+        let mut e = x().checked().unwrap();
+        e.request_url = Some("https://example.com/dl?x=1#fragment".into());
+        let u = |s: &str| url::Url::parse(s).unwrap();
+        assert!(e.cookie_header(&u("https://example.com/dl?x=1")).is_some());
+        for other in ["https://example.com/dl/sub?x=1", "https://example.com/dl?x=2", "http://example.com/dl?x=1", "https://example.com:8443/dl?x=1"] {
+            assert!(e.cookie_header(&u(other)).is_none());
+        }
+    }
+
+    #[test]
     fn matches_like_a_browser() {
         let e = x().checked().unwrap();
         let u = |s: &str| url::Url::parse(s).unwrap();
         assert_eq!(e.cookie_header(&u("https://cdn.example.com/f")), Some("a=1".into()));
         assert_eq!(e.cookie_header(&u("https://example.com/dl/f.zip")), Some("s=2; a=1".into()));
+        assert_eq!(e.cookie_header(&u("https://example.com/dl-other/f.zip")), Some("a=1".into()));
         assert_eq!(e.cookie_header(&u("http://example.com/dl/f.zip")), Some("a=1".into()));
         assert_eq!(e.cookie_header(&u("https://other.org/")), None);
+    }
+
+    #[test]
+    fn cross_origin_and_downgrade_only_reduce_the_referer() {
+        let u = |s: &str| url::Url::parse(s).unwrap();
+        let original = u("https://example.com/page?q=private");
+        let same = u("https://example.com/file");
+        let other_port = u("https://example.com:8443/file");
+        let mut referer = Some(original.clone());
+        restrict_referer(&mut referer, &same, None);
+        assert_eq!(referer.as_ref(), Some(&original));
+        restrict_referer(&mut referer, &other_port, Some(&same));
+        assert_eq!(referer.as_ref().map(url::Url::as_str), Some("https://example.com/"));
+        restrict_referer(&mut referer, &same, Some(&other_port));
+        assert_eq!(referer.as_ref().map(url::Url::as_str), Some("https://example.com/"));
+        restrict_referer(&mut referer, &u("http://example.com/file"), Some(&same));
+        assert_eq!(referer, None);
     }
 }

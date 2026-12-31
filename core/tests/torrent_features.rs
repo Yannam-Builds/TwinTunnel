@@ -83,7 +83,7 @@ async fn torrent_features() {
     // added paused, so files can be chosen first
     let id = d.add_torrent_file("pack.torrent", t_pack, None, true).await.unwrap();
     assert_eq!(view(&d, &id).status, Status::Paused);
-    let det = d.torrent_detail(&id).unwrap();
+    let det = d.torrent_detail(&id).await.unwrap();
     let files = det["files"].as_array().unwrap();
     assert_eq!(files.len(), 3);
     let idx = |name: &str| files.iter().find(|f| f["path"].as_str().unwrap().ends_with(name)).unwrap()["index"].as_u64().unwrap() as usize;
@@ -114,7 +114,7 @@ async fn torrent_features() {
         if t0.elapsed() > Duration::from_secs(2) {
             peak = peak.max(v.rate);
         }
-        let det = d.torrent_detail(&id).unwrap();
+        let det = d.torrent_detail(&id).await.unwrap();
         for p in det["peers"].as_array().unwrap() {
             saw_peer_via |= p["via"].as_str().is_some_and(|n| n == "College" || n == "Phone");
         }
@@ -161,7 +161,7 @@ async fn torrent_features() {
         assert!(t1.elapsed() < Duration::from_secs(25), "queued torrent never started: {v:?}");
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    assert_eq!(std::fs::read(out.join("second.bin")).unwrap(), pattern(3 << 20, 4));
+    assert_eq!(std::fs::read(out.join("second.bin").join("second.bin")).unwrap(), pattern(3 << 20, 4));
 
     // share ratio: a limit of 0 is met at once, so it stops sharing
     d.set_limits(&id, 0, 0, Some(0.0)).unwrap();
