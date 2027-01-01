@@ -21,6 +21,21 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: app/package-lock.json
+      - name: Verify portable NSIS
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'nsis-3.13.zip'
+          $url = 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip'
+          Invoke-WebRequest -Uri $url -OutFile $archive -MaximumRetryCount 3
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne 'BA63DFFC4410EE89193E1CB5A41989991BD77C61068DA17E3156D136B7B0B3D8') {
+            throw 'Unexpected NSIS archive checksum'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          $nsis = Join-Path $env:RUNNER_TEMP 'nsis-3.13'
+          & "$nsis\makensis.exe" /VERSION
+          if ($LASTEXITCODE) { exit 1 }
+          $nsis >> $env:GITHUB_PATH
       - name: Install Linux libraries
         if: runner.os == 'Linux'
         run: |
@@ -58,7 +73,6 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           cargo build --locked --release -p twintunnel --bin twintunnel
           if ($LASTEXITCODE) { exit 1 }
-          $env:PATH += ";${env:ProgramFiles(x86)}\NSIS"
           $flavor = if (Test-Path search/src/providers/mod.rs) { @('--personal') } else { @() }
           python scripts/package-release.py windows target/release/twintunnel.exe release-assets --test-only @flavor
 
