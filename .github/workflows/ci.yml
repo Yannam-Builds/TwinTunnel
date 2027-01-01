@@ -41,7 +41,7 @@ jobs:
           cargo build --locked -p twintunnel --bin twintunnel-ui-mcp --features ui-mcp
           node scripts/ui-test/mcp-smoke.mjs target/debug/twintunnel-ui-mcp.exe
       - name: Test core
-        run: cargo test --locked -p ttcore --lib
+        run: cargo test --locked -p ttcore -p ttsearch --features ttcore/search --lib
       - name: Test restart and extension handoff
         run: |
           cargo test --locked -p ttcore --test desktop_release_offline
@@ -69,10 +69,10 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
       - name: Install Android tools
         run: |
-          sdkmanager "platforms;android-34" "ndk;27.2.12479018"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "ndk;27.2.12479018"
           rustup target add aarch64-linux-android
       - name: Compile Android
         run: |
