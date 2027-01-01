@@ -60,6 +60,7 @@ fun SettingsPage(store: Store, s: State, rerunSetup: () -> Unit) {
         item { BackgroundCard() }
         item { ProxyCard(store, s) }
         item { BackupCard(store) }
+        item { StorageCard(store) }
         item { AboutCard(store) }
     }
 }
@@ -107,6 +108,16 @@ private fun FolderCard(store: Store, s: State) {
                 val p = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "TwinTunnel").absolutePath
                 store.act("Saving downloads to $p") { Engine.call("set_download_dir", args("dir" to p)) }
             }, small = true, variant = V.Ghost, tip = "Back to Download/TwinTunnel, where any file manager finds it.")
+        }
+        Divider(Modifier.padding(vertical = 12.dp))
+        ToggleRow("Ask where to save", "Review the folder and networks before each download.", s.settings.askDownloadFolder,
+            "Open a review before adding downloads. The default folder stays the same.") { on ->
+            store.act { Engine.call("set_ask_download_folder", args("on" to on)) }
+        }
+        Spacer(Modifier.height(10.dp))
+        ToggleRow("Organize link downloads", "Put files into folders based on their extension.", s.settings.organizeDownloads,
+            "Automatically organize link downloads when you use the default folder.") { on ->
+            store.act { Engine.call("set_download_categories", args("on" to on)) }
         }
         if (!hasAllFiles()) Txt("Outside the Download folder, Android asks once for \"All files access\".", T.xs, Modifier.padding(top = 8.dp))
     }

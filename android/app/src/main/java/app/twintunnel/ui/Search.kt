@@ -201,17 +201,20 @@ fun Search(store: Store, s: State, go: (Page) -> Unit) {
 
     fun download(h: Hit) {
         if (!h.allowed(cfg)) return
-        adding = h.key
-        store.toasts.ok(if (h.magnet.isNotEmpty()) "Getting the torrent's file list…" else "Getting the magnet from ${h.provider}…")
-        // stays here with the spinner until the file picker opens; it can take a while
-        store.act(then = { v -> store.chooseFiles((v as JSONObject).optString("id")); go(Page.Downloads) }) {
-            Engine.call("download_hit", args(
-                "magnet" to h.magnet, "page" to h.magnetPage, "name" to h.name,
-                "providerId" to h.providerId, "pageKey" to h.magnetPageKey,
-            ))
-        }.invokeOnCompletion {
-            adding = null
-        }
+        store.offerDownload(DownloadReview("Add torrent", null, DownloadOptions()) { picked, fail, success ->
+            adding = h.key
+            store.toasts.ok("Getting the torrent's file list…")
+            store.act(onError = fail, then = { v ->
+                success()
+                store.chooseFiles((v as JSONObject).optString("id"))
+                go(Page.Downloads)
+            }) {
+                Engine.call("download_hit", args(
+                    "magnet" to h.magnet, "page" to h.magnetPage, "name" to h.name, "dir" to picked.dir,
+                    "networks" to JSONArray(picked.networks), "providerId" to h.providerId, "pageKey" to h.magnetPageKey,
+                ))
+            }.also { job -> job.invokeOnCompletion { adding = null } }
+        })
     }
 
     val results = Last.out?.hits.orEmpty().filter { it.allowed(cfg) }
@@ -219,7 +222,7 @@ fun Search(store: Store, s: State, go: (Page) -> Unit) {
 
     PageList {
         item {
-            Header("Search", "Search the providers you enable. Add your own Torznab indexer to get started.")
+            Header("Search", "Open the sites menu to import providers or add your own Torznab indexer.")
             Card {
                 Input(Last.query, { Last.query = it }, placeholder = "Search torrents", leading = R.drawable.ic_search, onDone = { run() })
                 val recent = cfg?.history?.filter { Last.query.isBlank() || (it.contains(Last.query, true) && it != Last.query) }?.take(6).orEmpty()
@@ -364,21 +367,7 @@ private fun SearchSettingsSheet(store: Store, cfg: SearchSettings, onChange: (Se
         "Anime" to cfg.sites.filter { !it.nsfw && (it.categories == listOf("anime") || it.id in anime) },
         "Adult" to cfg.sites.filter { it.nsfw && !cfg.safe },
     )
-    Sheet(onClose, "Search settings", "Which sites each search asks. Every request goes through your networks and tunnels.") {
-        for ((title, sites) in groups) {
-            if (sites.isEmpty()) continue
-            Txt(title, T.sm.copy(fontWeight = FontWeight.Medium), Modifier.padding(top = 8.dp, bottom = 2.dp))
-            for (p in sites) Row(Modifier.fillMaxWidth().heightIn(min = 50.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Txt(p.name, T.body)
-                        if (p.note != null) { Spacer(Modifier.width(6.dp)); Tip(p.note) { Ico(R.drawable.ic_triangle_alert, C.amber, 14.dp) } }
-                    }
-                    Txt(p.categories.joinToString(" · ") { catLabel(it) }, T.xs, maxLines = 1)
-                }
-                Switch(p.on, { v -> set("set_search_provider", args("id" to p.id, "on" to v)) }, tip = p.note ?: "Search ${p.name}.", label = "Search ${p.name}")
-            }
-        }
+    Sheet(onClose, "Search settings", "Choose which providers receive your searches. Local indexers connect directly.") {
         Txt("Your indexers", T.sm.copy(fontWeight = FontWeight.Medium), Modifier.padding(top = 14.dp, bottom = 2.dp))
         for (ix in cfg.indexers) Row(Modifier.fillMaxWidth().heightIn(min = 50.dp), verticalAlignment = Alignment.CenterVertically) {
             Tap(Modifier.weight(1f), onClick = { addingIndexer = ix }) { _ ->
@@ -393,6 +382,7 @@ private fun SearchSettingsSheet(store: Store, cfg: SearchSettings, onChange: (Se
         Button("Add a Torznab indexer", { newIndexer = true }, Modifier.fillMaxWidth().padding(top = 4.dp), icon = R.drawable.ic_plus, small = true,
             tip = "Jackett, Prowlarr or any Torznab indexer. One on your local network is reached directly; others go through the tunnels.")
 
+        ProviderZipFiles(store, cfg.indexers.isNotEmpty() || cfg.sites.isNotEmpty(), onChange)
         Box(Modifier.padding(top = 14.dp)) { Divider() }
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) { Txt("Safe mode", T.body); Txt("Hides adult sites and results.", T.xs) }
@@ -413,8 +403,68 @@ private fun SearchSettingsSheet(store: Store, cfg: SearchSettings, onChange: (Se
                     cfg.dohServers.map { (id, name) -> MenuItem(name, "Ask $name over DNS-over-HTTPS.", selected = cfg.doh == id) { set("set_search_options", args("doh" to id)) } },
             )
         }
+        for ((title, sites) in groups) {
+            if (sites.isEmpty()) continue
+            Txt(title, T.sm.copy(fontWeight = FontWeight.Medium), Modifier.padding(top = 8.dp, bottom = 2.dp))
+            for (p in sites) Row(Modifier.fillMaxWidth().heightIn(min = 50.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Txt(p.name, T.body)
+                        if (p.note != null && !p.id.startsWith("site:")) { Spacer(Modifier.width(6.dp)); Tip(p.note) { Ico(R.drawable.ic_triangle_alert, C.amber, 14.dp) } }
+                    }
+                    Txt((p.categories.map { catLabel(it) } + listOfNotNull(p.note?.removePrefix("https://"))).joinToString(" · "), T.xs, maxLines = 1)
+                }
+                Switch(p.on, { v -> set("set_search_provider", args("id" to p.id, "on" to v)) }, tip = p.note ?: "Search ${p.name}.", label = "Search ${p.name}")
+            }
+        }
     }
     if (newIndexer || addingIndexer != null) IndexerSheet(store, addingIndexer, onChange) { newIndexer = false; addingIndexer = null }
+}
+
+@Composable
+private fun ProviderZipFiles(store: Store, canExport: Boolean, onChange: (SearchSettings) -> Unit) {
+    val context = LocalContext.current
+    var importing by remember { mutableStateOf(false) }
+    fun export(uri: android.net.Uri?, json: Boolean) {
+        if (uri != null) store.act("Provider file exported") {
+            val result = Engine.call("export_indexers_zip", args("json" to json)) as JSONObject
+            val bytes = android.util.Base64.decode(result.getString("data"), android.util.Base64.DEFAULT)
+            withContext(Dispatchers.IO) {
+                val output = context.contentResolver.openOutputStream(uri, "wt") ?: throw EngineError("Couldn't open the destination")
+                output.use { it.write(bytes) }
+            }
+        }
+    }
+    val exportZip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { export(it, false) }
+    val exportJson = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { export(it, true) }
+    val importZip = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            importing = true
+            store.act(then = { value ->
+                val result = value as JSONObject
+                onChange(parseSettings(result.getJSONObject("settings")))
+                val count = result.getInt("added")
+                store.toasts.ok(if (count == 0) "These providers were already saved" else "Added " + count + " disabled provider" + if (count == 1) "" else "s")
+            }) {
+                val data = withContext(Dispatchers.IO) {
+                    val input = context.contentResolver.openInputStream(uri) ?: throw EngineError("Couldn't open the provider file")
+                    val bytes = ByteArrayOutputStream()
+                    input.use { it.copyImportTo(bytes, 128 * 1024, "Provider files must be 128 KiB or smaller") }
+                    android.util.Base64.encodeToString(bytes.toByteArray(), android.util.Base64.NO_WRAP)
+                }
+                Engine.call("import_indexers_zip", args("data" to data))
+            }.invokeOnCompletion { importing = false }
+        }
+    }
+    Button("Import ZIP or JSON", { importZip.launch(arrayOf("application/zip", "application/json", "application/octet-stream", "application/x-zip-compressed", "text/plain")) },
+        Modifier.fillMaxWidth().padding(top = 8.dp), small = true, busy = importing, icon = R.drawable.ic_upload,
+        tip = "New providers start disabled. Review them before enabling.")
+    Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button("Export ZIP", { exportZip.launch("twintunnel-providers.zip") }, Modifier.weight(1f), small = true, enabled = canExport,
+            tip = "Save definitions without keys or history.")
+        Button("Export JSON", { exportJson.launch("twintunnel-providers.json") }, Modifier.weight(1f), small = true, enabled = canExport,
+            tip = "Save definitions as JSON without keys or history.")
+    }
 }
 
 @Composable

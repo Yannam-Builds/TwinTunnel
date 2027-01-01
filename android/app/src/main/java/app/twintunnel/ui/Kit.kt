@@ -72,6 +72,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -111,7 +112,7 @@ fun Ico(@DrawableRes res: Int, tint: Color = C.muted, size: Dp = 16.dp, modifier
 @Composable
 fun Card(modifier: Modifier = Modifier, padding: Dp = 16.dp, accent: Color? = null, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        modifier.fillMaxWidth().clip(R16).background(C.surface)
+        modifier.fillMaxWidth().clip(R16).background(C.surface.copy(alpha = .64f))
             .let { if (accent != null) it.drawBehind { drawRect(accent, size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height)) } else it }
             .border(1.dp, C.line, R16).padding(padding),
         content = content,
@@ -255,8 +256,8 @@ fun Switch(checked: Boolean, onChange: (Boolean) -> Unit, tip: String, label: St
 
 /** `checked`: true, false, or null for "some". */
 @Composable
-fun Check(checked: Boolean?, onChange: (Boolean) -> Unit, tip: String, label: String) {
-    Tap(tip = tip, onClick = { onChange(checked != true) }, role = Role.Checkbox, label = label) {
+fun Check(checked: Boolean?, onChange: (Boolean) -> Unit, tip: String, label: String, enabled: Boolean = true) {
+    Tap(tip = tip, onClick = { onChange(checked != true) }, role = Role.Checkbox, label = label, enabled = enabled) {
         Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
             val on = checked != false
             Box(
@@ -288,6 +289,7 @@ fun Input(
     @DrawableRes leading: Int? = null,
     onDone: (() -> Unit)? = null,
     onBlur: (() -> Unit)? = null,
+    enabled: Boolean = true,
 ) {
     var focused by remember { mutableStateOf(false) }
     val style = (if (mono) T.num(13.sp) else T.body).copy(color = C.fg)
@@ -298,6 +300,7 @@ fun Input(
             focused = it.isFocused
         },
         textStyle = style,
+        enabled = enabled,
         singleLine = singleLine,
         minLines = minLines,
         cursorBrush = SolidColor(C.fg),
@@ -334,7 +337,7 @@ fun Label(text: String, help: String? = null, hint: String? = null) {
 
 /** A dialog that slides up from the bottom, like the desktop's dialogs but for a thumb. */
 @Composable
-fun Sheet(onDismiss: () -> Unit, title: String, description: String? = null, scroll: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
+fun Sheet(onDismiss: () -> Unit, title: String, description: String? = null, scroll: Boolean = true, error: String? = null, content: @Composable ColumnScope.() -> Unit) {
     Dialog(onDismiss, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(Modifier.fillMaxSize().clickable(remember { MutableInteractionSource() }, null, onClick = onDismiss), contentAlignment = Alignment.BottomCenter) {
             Column(
@@ -352,6 +355,9 @@ fun Sheet(onDismiss: () -> Unit, title: String, description: String? = null, scr
                     }
                     IconBtn(R.drawable.ic_x, "Close", onDismiss, Modifier.offset(x = 8.dp, y = (-8).dp))
                 }
+                if (error != null) Txt(error, T.sm, Modifier.padding(bottom = 10.dp).semantics {
+                    liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite
+                }, maxLines = 3, color = C.bad)
                 if (scroll) Column(Modifier.verticalScroll(rememberScrollState()), content = content)
                 else Column(content = content)
             }

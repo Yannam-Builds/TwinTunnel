@@ -77,10 +77,11 @@ impl App {
     #[cfg(feature = "search")]
     pub fn provider_zip_file(&self, path: &Path, export: bool) -> Result<Value> {
         use std::io::Read;
-        anyhow::ensure!(path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("zip")), "Choose a provider ZIP file");
+        anyhow::ensure!(path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("zip") || ext.eq_ignore_ascii_case("json")), "Choose a provider ZIP or JSON file");
         let codec = base64::engine::general_purpose::STANDARD;
         if export {
-            let bytes = codec.decode(self.search.export_indexers()?)?;
+            let as_json = path.extension().is_some_and(|s|s.eq_ignore_ascii_case("json"));
+            let bytes = codec.decode(self.search.export_pack(as_json)?)?;
             crate::store::replace(path, &bytes)?;
             return Ok(json!({ "ok": true }));
         }
@@ -958,7 +959,7 @@ impl App {
             #[cfg(feature = "search")]
             "export_bookmarks" => self.search.export_bookmarks(),
             #[cfg(feature = "search")]
-            "export_indexers_zip" => Ok(json!({ "data": self.search.export_indexers()? })),
+            "export_indexers_zip" => Ok(json!({ "data": self.search.export_pack(args["json"].as_bool().unwrap_or(false))? })),
             #[cfg(feature = "search")]
             "import_indexers_zip" => {
                 let added = self.search.import_indexers(&arg::<String>(&args, "data")?)?;

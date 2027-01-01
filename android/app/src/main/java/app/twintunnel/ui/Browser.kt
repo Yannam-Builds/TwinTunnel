@@ -4,8 +4,8 @@ import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.net.Uri
 import android.webkit.CookieManager
-import android.webkit.URLUtil
 import android.webkit.WebChromeClient
+import android.webkit.URLUtil
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -145,6 +145,11 @@ fun Browser(store: Store, start: String?, onClose: () -> Unit, onStarted: () -> 
         onClose()
     }
 
+    fun downloadOptions(): DownloadOptions {
+        val id = applied?.id
+        return DownloadOptions(networks = listOfNotNull(id?.takeUnless { it == "all" || it == "direct" }))
+    }
+
     fun handOver(url: String, ua: String, disposition: String?, mime: String?, page: String?) {
         if (!ready()) return store.toasts.error("Wait for the browser route")
         val original = webUrl(url) ?: return store.toasts.error("TwinTunnel can only download web links")
@@ -155,7 +160,7 @@ fun Browser(store: Store, start: String?, onClose: () -> Unit, onStarted: () -> 
             val proxyHost = addr.host ?: return store.toasts.error("The download proxy is unavailable")
             if (addr.port !in 1..65535) return store.toasts.error("The download proxy is unavailable")
             val transport = Proxy(Proxy.Type.SOCKS, InetSocketAddress(proxyHost, addr.port))
-            store.addTorrent(ctx, onAdded = { started() }) { file ->
+            val fetch: (java.io.File) -> Unit = fetch@{ file ->
                 var next = original
                 val deadline = System.nanoTime() + 90_000_000_000L
                 repeat(6) { hop ->
@@ -178,7 +183,7 @@ fun Browser(store: Store, start: String?, onClose: () -> Unit, onStarted: () -> 
                             if (code !in 200..299) throw EngineError("Couldn't get that torrent file")
                             if (c.contentLengthLong > MAX_TORRENT_BYTES) throw EngineError("Torrent files must be 32 MiB or smaller")
                             copyTorrent(c.inputStream, file, deadline)
-                            return@addTorrent
+                            return@fetch
                         }
                     } finally {
                         c.disconnect()
@@ -186,11 +191,13 @@ fun Browser(store: Store, start: String?, onClose: () -> Unit, onStarted: () -> 
                 }
                 throw EngineError("Too many torrent redirects")
             }
+            val note = "The torrent file comes through the current browser route. Your selection applies to its trackers and peers."
+            store.offerDownload(DownloadReview("Open torrent", null, downloadOptions(), note = note) { selected, fail, success ->
+                store.addTorrent(ctx, selected, onAdded = { success(); started() }, onError = fail, read = fetch)
+            })
             return
         }
-        store.act("Downloading ${URLUtil.guessFileName(url, disposition, mime)}", then = { started() }) {
-            Engine.call("add_download", args("source" to url, "browser" to browserExtra(url, page, ua)))
-        }
+        store.offerLink(url, downloadOptions(), browser = browserExtra(url, page, ua), onAdded = { started() })
     }
 
     val web = remember {
@@ -210,7 +217,7 @@ fun Browser(store: Store, start: String?, onClose: () -> Unit, onStarted: () -> 
                     if (!ready()) return true
                     val u = req.url.toString()
                     return when {
-                        u.startsWith("magnet:") -> { store.add(u); started(); true }
+                        u.startsWith("magnet:") -> { store.offerLink(u, downloadOptions(), onAdded = { started() }); true }
                         u.startsWith("http://") || u.startsWith("https://") -> false
                         else -> true // app links (intent:, market:, …) stay out of the way
                     }
@@ -309,7 +316,7 @@ fun Browser(store: Store, start: String?, onClose: () -> Unit, onStarted: () -> 
                 leading = if (applied?.id?.let { it != "direct" } == true) R.drawable.ic_shield_check else R.drawable.ic_globe,
                 onDone = {
                     val t = target(address)
-                    if (t.startsWith("magnet:")) { store.add(t); started() } else if (ready()) webUrl(t)?.let { web.loadUrl(it.toExternalForm()) }
+                    if (t.startsWith("magnet:") && ready()) { store.offerLink(t, downloadOptions(), onAdded = { started() }) } else if (ready()) webUrl(t)?.let { web.loadUrl(it.toExternalForm()) }
                 },
             )
             if (loading) IconBtn(R.drawable.ic_square, "Stop loading.", { web.stopLoading() })

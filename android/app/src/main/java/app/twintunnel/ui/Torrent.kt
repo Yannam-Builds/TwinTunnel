@@ -338,6 +338,7 @@ fun TorrentDetails(store: Store, d: Download, links: List<Link>, onClose: () -> 
         }
         val dt = det
         Box(Modifier.heightIn(min = 300.dp)) {
+            Box(Modifier.matchParentSize()) { Globe(Page.Downloads, store.visible, torrent = true) }
             when {
                 tab == Tab.Options -> Options(store, d)
                 dt == null -> Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) { Spinner(C.muted, 18.dp) }

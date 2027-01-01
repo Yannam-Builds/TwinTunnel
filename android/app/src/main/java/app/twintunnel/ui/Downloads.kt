@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +50,9 @@ fun Downloads(store: Store, s: State, go: (Page) -> Unit, browse: () -> Unit) {
     var selected by remember { mutableStateOf(setOf<String>()) }
     var bulkRemove by remember { mutableStateOf(false) }
     var bulkDelete by remember { mutableStateOf(false) }
+    var editingRoutes by remember { mutableStateOf<List<Download>>(emptyList()) }
+    var filter by rememberSaveable { mutableStateOf("") }
+    val shown = remember(s.downloads, filter) { s.downloads.filter { it.name.contains(filter.trim(), ignoreCase = true) } }
     val ids: Set<String> = if (selected.isEmpty()) emptySet() else remember(s.downloads) { s.downloads.mapTo(HashSet()) { it.id } }
     val sel = remember(selected, ids) { selected intersect ids }
     val usable = s.links.filter { it.usable }
@@ -59,45 +63,54 @@ fun Downloads(store: Store, s: State, go: (Page) -> Unit, browse: () -> Unit) {
     }) { Engine.call("bulk_downloads", args("ids" to org.json.JSONArray(sel), "action" to action, "deleteFiles" to deleteFiles)) }
     val pickFolder = rememberFolderPicker(store)
     val openTorrent = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) store.addTorrent(ctx, uri)
+        if (uri != null) store.offerTorrent(ctx, uri, DownloadOptions(networks = picked))
     }
-    val magnet = source.trim().startsWith("magnet:")
-    var confirmMagnet by remember { mutableStateOf<String?>(null) }
-    fun add(src: String) {
-        busy = true
-        store.add(src, picked) { if (source.trim() == src) source = "" }.invokeOnCompletion { busy = false }
-    }
-    fun submit() {
+    fun submit(review: Boolean = false) {
         val src = source.trim()
         if (src.isEmpty() || busy || usable.isEmpty()) return
-        if (magnet && picked.isNotEmpty()) confirmMagnet = src else add(src)
+        val options = DownloadOptions(networks = picked)
+        val clear = { if (source.trim() == src) source = "" }
+        if (review || s.settings.askDownloadFolder) {
+            store.offerLink(src, options, forceReview = review, onAdded = clear)
+        } else {
+            busy = true
+            store.add(src, options, onAdded = clear).invokeOnCompletion { busy = false }
+        }
     }
 
     PageList {
         item {
             Header("Downloads", "Downloads can use several networks at once. If you allow direct traffic, eligible networks can carry downloads without a tunnel.")
             Card {
-                Input(source, { source = it }, placeholder = "Paste a download link or a magnet link", leading = R.drawable.ic_link_2, onDone = ::submit)
+                Input(source, { source = it }, placeholder = "Paste a download link or a magnet link", leading = R.drawable.ic_link_2, onDone = { submit() })
                 Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val label = if (picked.isEmpty()) "All networks" else if (picked.size == 1) s.links.firstOrNull { it.id == picked[0] }?.name ?: "1 network" else "${picked.size} networks"
                     Button(
-                        if (magnet) "All available networks" else label, { picking = true }, Modifier.weight(1f), icon = R.drawable.ic_network, small = true, enabled = !magnet,
-                        tip = if (magnet) "Torrents use all available networks." else "Which networks this download may use. All networks is fastest; pick one to keep a download off metered mobile data, for example.",
+                        label, { picking = true }, Modifier.weight(1f), icon = R.drawable.ic_network, small = true,
+                        tip = "Choose which networks this link or torrent can use.",
                     )
                     Button(".torrent", { openTorrent.launch(arrayOf("application/x-bittorrent", "application/octet-stream")) }, icon = R.drawable.ic_file_up, small = true, tip = "Open a .torrent file from this phone.")
                 }
-                if (magnet) Txt("Torrents use all available networks.", T.xs, Modifier.padding(top = 8.dp))
                 Button(
                     "Browse and download", browse, Modifier.fillMaxWidth().padding(top = 8.dp), icon = R.drawable.ic_globe, small = true,
                     tip = "Open TwinTunnel's browser. Pages use the route you choose and downloads appear here.",
                 )
-                Button(
-                    "Download", ::submit, Modifier.fillMaxWidth().padding(top = 10.dp), V.Primary, R.drawable.ic_arrow_down_to_line,
-                    enabled = source.isNotBlank() && usable.isNotEmpty(), busy = busy,
-                    tip = if (usable.isEmpty()) "No network is up yet. Add one on the Networks page." else "Add it. For a magnet link this first fetches the torrent's file list, then lets you pick which files to download.",
-                )
-                if (usable.isEmpty()) Tap(Modifier.padding(top = 10.dp), tip = "Open network settings.", onClick = { go(Page.Networks) }) {
-                    Txt("No network is up. Add or switch on a network first.", T.xs, color = C.amber)
+                Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val canAdd = source.isNotBlank() && usable.isNotEmpty()
+                    Button("Download", { submit() }, Modifier.weight(1f), V.Primary, R.drawable.ic_arrow_down_to_line,
+                        enabled = canAdd, busy = busy,
+                        tip = if (usable.isEmpty()) "No network is up yet. Add one on the Networks page." else "Add this link or magnet.")
+                    IconBtn(R.drawable.ic_sliders_horizontal, "Review the folder, networks, filename and checksum for this download.",
+                        { submit(true) }, enabled = canAdd && !busy)
+                }
+                val blocked = s.links.any { it.state == "vpn_required" && (picked.isEmpty() || it.id in picked) }
+                if (usable.isEmpty() || blocked) Tap(Modifier.padding(top = 10.dp), tip = "Open network settings.", onClick = { go(Page.Networks) }) {
+                    val message = when {
+                        !blocked -> "No network is up. Add or switch on a network first."
+                        usable.none { picked.isEmpty() || it.id in picked } -> "No selected network is ready. Direct traffic is off. Check Networks."
+                        else -> "Direct traffic is off. Only VPN connections can carry this download."
+                    }
+                    Txt(message, T.xs, color = C.amber)
                 }
                 Tap(Modifier.fillMaxWidth().padding(top = 10.dp), tip = "Tap to pick the folder downloads are saved in.", onClick = pickFolder, shape = R8) {
                     Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -113,6 +126,9 @@ fun Downloads(store: Store, s: State, go: (Page) -> Unit, browse: () -> Unit) {
             }
         }
         if (s.downloads.isNotEmpty()) item {
+            Input(filter, { filter = it; selected = emptySet() }, placeholder = "Find downloads", leading = R.drawable.ic_search)
+        }
+        if (s.downloads.isNotEmpty()) item {
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (selecting) {
                     Txt("${sel.size} selected", T.num(13.sp), Modifier.weight(1f))
@@ -120,17 +136,21 @@ fun Downloads(store: Store, s: State, go: (Page) -> Unit, browse: () -> Unit) {
                     val stopping = s.downloads.any { it.id in sel && it.status == "stopping" }
                     val resumeTip = if (stopping) "Wait for the selected torrents to stop before resuming." else "Continue or retry the selected downloads. They still take turns and respect the download window."
                     IconBtn(R.drawable.ic_play, resumeTip, { bulk("resume") }, enabled = sel.isNotEmpty() && !stopping)
+                    IconBtn(R.drawable.ic_network, "Choose networks for the selected downloads.", { editingRoutes = s.downloads.filter { it.id in sel } }, enabled = sel.isNotEmpty())
                     IconBtn(R.drawable.ic_trash_2, "Remove the selected downloads from the list; you choose whether their files go too.", { bulkDelete = false; bulkRemove = true }, enabled = sel.isNotEmpty())
                     Button("Done", { selecting = false; selected = emptySet() }, small = true, variant = V.Ghost, tip = "Leave selection.")
                 } else {
-                    Txt("${s.downloads.size} download${if (s.downloads.size == 1) "" else "s"}", T.xs, Modifier.weight(1f))
+                    Txt("${shown.size} download${if (shown.size == 1) "" else "s"}", T.xs, Modifier.weight(1f))
                     Button("Select", { selecting = true }, small = true, variant = V.Ghost, icon = R.drawable.ic_list_checks, tip = "Select several downloads to pause, resume or remove them together.")
                 }
             }
         }
-        items(s.downloads, key = { it.id }) { d ->
-            DownloadRow(store, d, s.links, if (selecting) sel.contains(d.id) else null) { on -> selected = if (on) selected + d.id else selected - d.id }
+        items(shown, key = { it.id }) { d ->
+            DownloadRow(store, d, s.links, if (selecting) sel.contains(d.id) else null, { editingRoutes = listOf(d) }) { on ->
+                selected = if (on) selected + d.id else selected - d.id
+            }
         }
+        if (s.downloads.isNotEmpty() && shown.isEmpty()) item { Txt("No downloads match this filter.", T.bodyMuted) }
         if (s.downloads.isEmpty()) item {
             Card(padding = 28.dp) {
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -152,24 +172,11 @@ fun Downloads(store: Store, s: State, go: (Page) -> Unit, browse: () -> Unit) {
             }
         },
     )
-    confirmMagnet?.let { src ->
-        Confirm("Use all available networks?", "Your network selection applies to regular downloads. This torrent may use mobile data.", "Add torrent",
-            { confirmMagnet = null; add(src) }, { confirmMagnet = null }, danger = false)
-    }
-    if (picking && !magnet) Sheet({ picking = false }, "Networks for this download", "All networks is fastest. Pick some to keep a download off metered mobile data.") {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Check(picked.isEmpty(), { picked = emptyList() }, "Use every network that is up.", "All networks")
-            Txt("All networks", T.body)
-        }
-        Divider(Modifier.padding(vertical = 4.dp))
-        if (usable.isEmpty()) Txt("No network is up.", T.xs, Modifier.padding(8.dp))
-        for (l in usable) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Check(picked.contains(l.id), { v -> picked = if (v) picked + l.id else picked - l.id }, "Let this download use ${l.name}.", "Use ${l.name}")
-            Dot(l.color)
-            Txt(l.name, T.body, Modifier.padding(start = 10.dp))
-        }
+    if (picking) Sheet({ picking = false }, "Networks for this download") {
+        DownloadNetworkChoices(s.links, picked, { picked = it })
         Button("Done", { picking = false }, Modifier.fillMaxWidth().padding(top = 16.dp), V.Primary, tip = "Keep these networks and close the picker.")
     }
+    if (editingRoutes.isNotEmpty()) ChangeDownloadNetworks(store, s, editingRoutes) { editingRoutes = emptyList() }
 }
 
 private class St(val label: String, val color: Color, val tip: String)
@@ -199,7 +206,7 @@ private fun statusOf(d: Download): St {
 }
 
 @Composable
-private fun DownloadRow(store: Store, d: Download, links: List<Link>, selected: Boolean?, onSelect: (Boolean) -> Unit) {
+private fun DownloadRow(store: Store, d: Download, links: List<Link>, selected: Boolean?, editRoutes: () -> Unit, onSelect: (Boolean) -> Unit) {
     val ctx = LocalContext.current
     var replacing by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf(false) }
@@ -229,6 +236,7 @@ private fun DownloadRow(store: Store, d: Download, links: List<Link>, selected: 
                 ) {
                     Txt(d.name, T.strong, maxLines = 2)
                 }
+                if (d.networks.isNotEmpty()) Txt(d.networks.joinToString(", ", transform = ::nameOf), T.xs, maxLines = 1)
                 FlowLine(Modifier.padding(top = 4.dp)) {
                     Tip(st.tip) { Txt(st.label, T.xs, color = st.color) }
                     Txt(bytes(d.done) + (d.total?.let { " of ${bytes(it)}" } ?: ""), T.num(12.sp, color = C.faint))
@@ -278,7 +286,13 @@ private fun DownloadRow(store: Store, d: Download, links: List<Link>, selected: 
             IconBtn(R.drawable.ic_folder_open, "Open the file, or show where it's saved.", {
                 store.act(then = { v -> openPath(ctx, store, (v as JSONObject).optString("path")) }) { Engine.call("download_path", args("id" to d.id)) }
             })
-            IconBtn(R.drawable.ic_trash_2, "Remove from the list (you can also delete the file).", { deleteFiles = false; removing = true })
+            Menu(R.drawable.ic_ellipsis, "More download actions.", listOf(
+                MenuItem("Networks", "Change which connections this download can use.", R.drawable.ic_network, onClick = editRoutes),
+                MenuItem("Remove", "Remove this item from the queue, with an option to delete its files.", R.drawable.ic_trash_2, danger = true) {
+                    deleteFiles = false
+                    removing = true
+                },
+            ))
         }
     }
     if (details && d.torrent) TorrentDetails(store, d, links) { details = false }

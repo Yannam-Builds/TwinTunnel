@@ -23,11 +23,17 @@ import java.io.File
 
 /** A folder Android's picker returned, as the file path the engine writes to. */
 fun pathOf(tree: Uri): String? {
+    if (tree.authority != "com.android.externalstorage.documents") return null
     val id = runCatching { DocumentsContract.getTreeDocumentId(tree) }.getOrNull() ?: return null
-    val vol = id.substringBefore(':')
-    val rel = id.substringAfter(':', "")
-    val root = if (vol.equals("primary", true)) Environment.getExternalStorageDirectory().absolutePath else "/storage/$vol"
-    return if (rel.isEmpty()) root else "$root/$rel"
+    val volume = id.substringBefore(':')
+    val relative = id.substringAfter(':', "")
+    if (!volume.matches(Regex("[A-Za-z0-9-]+")) || relative.split('/').any { it == "." || it == ".." } || relative.startsWith('/')) return null
+    val root = if (volume.equals("primary", true)) Environment.getExternalStorageDirectory() else File("/storage", volume)
+    return runCatching {
+        val base = root.canonicalFile
+        val chosen = File(root, relative).canonicalFile
+        chosen.path.takeIf { chosen == base || it.startsWith(base.path + File.separator) }
+    }.getOrNull()
 }
 
 /** On Android 11+ an app may only write outside Download/ with "All files access". */
@@ -41,25 +47,30 @@ fun allFilesIntent(ctx: Context): Intent =
  * let the app write there, asks for "All files access" once and tries again.
  */
 @Composable
-fun rememberFolderPicker(store: Store): () -> Unit {
+fun rememberFolderPicker(store: Store, currentDir: String? = null, onError: (String) -> Unit = store.toasts::error,
+                         onPicked: ((String) -> Unit)? = null): () -> Unit {
     val ctx = LocalContext.current
     var waiting by remember { mutableStateOf<String?>(null) }
     fun use(path: String) {
-        store.act("Saving downloads to $path") {
+        store.act(if (onPicked == null) "Download folder updated" else null, onError = onError, then = { onPicked?.invoke(path) }) {
             val ok = withContext(Dispatchers.IO) { Engine.writable(File(path)) }
             if (!ok) throw EngineError("Android doesn't let TwinTunnel save into $path")
-            Engine.call("set_download_dir", args("dir" to path))
+            if (onPicked == null) Engine.call("set_download_dir", args("dir" to path))
         }
     }
     val grant = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         val p = waiting
         waiting = null
         if (p != null) {
-            if (hasAllFiles()) use(p) else store.toasts.error("Without \"All files access\", pick a folder inside Download")
+            if (hasAllFiles()) use(p) else onError("Without \"All files access\", pick a folder inside Download")
         }
     }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        val path = uri?.let(::pathOf) ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        val path = pathOf(uri) ?: run {
+            onError("Pick a folder on this device or an SD card")
+            return@rememberLauncherForActivityResult
+        }
         store.launch {
             val ok = withContext(Dispatchers.IO) { Engine.writable(File(path)) }
             when {
@@ -69,12 +80,12 @@ fun rememberFolderPicker(store: Store): () -> Unit {
                     store.toasts.ok("Allow \"All files access\" so TwinTunnel can save there")
                     grant.launch(allFilesIntent(ctx))
                 }
-                else -> store.toasts.error("Android doesn't let apps save into $path. Pick another folder.")
+                else -> onError("Android doesn't let apps save into $path. Pick another folder.")
             }
         }
     }
     return {
-        val start = store.s?.settings?.downloadDir?.let { File(it) }
+        val start = (currentDir ?: store.s?.settings?.downloadDir)?.let(::File)
         val initial = start?.takeIf { it.path.startsWith(Environment.getExternalStorageDirectory().path) }?.let {
             val rel = it.path.removePrefix(Environment.getExternalStorageDirectory().path).trim('/')
             DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:$rel")

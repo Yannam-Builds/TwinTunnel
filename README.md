@@ -3,132 +3,163 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Yannam-Builds/TwinTunnel/releases/tag/v0.3.0-beta.1"><img src="https://img.shields.io/badge/download-v0.3.0%20beta-f2f4f6?style=for-the-badge" alt="Download TwinTunnel 0.3.0 beta"></a>
+  <strong>Download one file over multiple internet connections.</strong><br>
+  Combine Ethernet and Wi-Fi on Windows, or Wi-Fi and mobile data on Android.
 </p>
 
 <p align="center">
-  <a href="https://github.com/Yannam-Builds/TwinTunnel/actions/workflows/ci.yml"><img src="https://github.com/Yannam-Builds/TwinTunnel/actions/workflows/ci.yml/badge.svg?branch=main" alt="Desktop CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3C8D72" alt="MIT license"></a>
-  <a href="#download-and-install"><img src="https://img.shields.io/badge/Windows-x64-4d8edb" alt="Windows x64"></a>
-  <a href="#download-and-install"><img src="https://img.shields.io/badge/Android-arm64%20preview-6c647a" alt="Android arm64 preview"></a>
+  <a href="https://github.com/Yannam-Builds/TwinTunnel/releases/tag/v0.3.0-beta.1"><strong>Download the public beta</strong></a>
+  &nbsp; · &nbsp; <a href="#screenshots">Screenshots</a>
+  &nbsp; · &nbsp; <a href="#features">Features</a>
+  &nbsp; · &nbsp; <a href="#security-and-privacy">Security</a>
+  &nbsp; · &nbsp; <a href="#build">Build</a>
 </p>
 
-<p align="center">
-  <a href="#download-and-install">Install</a> ·
-  <a href="#browser-extension">Browser extension</a> ·
-  <a href="#screenshots">Screenshots</a> ·
-  <a href="#features">Features</a> ·
-  <a href="#build">Build</a> ·
-  <a href="#credits">Credits</a>
-</p>
+![Windows Overview with a live traffic chart, two connected networks and their exit locations](.github/assets/screenshots/overview.png)
 
-TwinTunnel uses several internet connections on one device at the same time. Give each network its own WireGuard profile or Cloudflare WARP tunnel, then use those connections for downloads, torrents, or other apps. Each ordinary connection stays on one network. The download manager can fetch different parts of a file in parallel when the server supports range requests.
+TwinTunnel sends each new connection over an eligible network and keeps it there. When a server supports **byte ranges**, TwinTunnel can request different parts of the same file over different networks, then put them together on disk. Torrents can spread peer connections across the same routes. A single video stream or game connection still uses one network.
 
 ## Download and install
 
-[TwinTunnel 0.3.0 Beta 1](https://github.com/Yannam-Builds/TwinTunnel/releases/tag/v0.3.0-beta.1) is available for Windows x64 with extension 1.1.1. Find the Android preview and the previous Windows build on the [v0.1.1 release page](https://github.com/Yannam-Builds/TwinTunnel/releases/tag/v0.1.1).
+| Platform | Public beta | Package |
+| --- | --- | --- |
+| **Windows** · x64 | 0.3.0 Beta 1 | [Installer](https://github.com/Yannam-Builds/TwinTunnel/releases/download/v0.3.0-beta.1/TwinTunnel-0.3.0-beta.1-windows-x64-setup-unsigned.exe) &nbsp;·&nbsp; [Portable ZIP](https://github.com/Yannam-Builds/TwinTunnel/releases/download/v0.3.0-beta.1/TwinTunnel-0.3.0-beta.1-windows-x64-portable-unsigned.zip) |
+| **Android** · arm64, Android 10+ | 0.3.1 | [Signed APK](https://github.com/Yannam-Builds/TwinTunnel/releases/download/v0.3.0-beta.1/TwinTunnel-0.3.1-android-arm64.apk) |
+| **Browser extension** · Windows | 1.1.1 | [Chrome or Edge](https://github.com/Yannam-Builds/TwinTunnel/releases/download/v0.3.0-beta.1/twintunnel-extension-chrome-1.1.1.zip) &nbsp;·&nbsp; [Firefox](https://github.com/Yannam-Builds/TwinTunnel/releases/download/v0.3.0-beta.1/twintunnel-extension-firefox-1.1.1.zip) |
 
-| Download | What to use it for |
-| --- | --- |
-| Windows x64 0.3.0 beta | Installer for Program Files or portable ZIP with Wintun and the extensions. The optional web interface uses WebView2. |
-| Android preview | APK for arm64 phones on Android 10 or later. Uses Wi-Fi and mobile data, with an in-app browser and optional Whole phone mode. |
-| Browser extension 1.1.1 | Separate ZIPs for Chromium and Firefox. Run TwinTunnel on the same PC. |
+**The Windows packages are unsigned.** Windows may show an unknown-publisher warning. Compare your download with [SHA256SUMS.txt](https://github.com/Yannam-Builds/TwinTunnel/releases/download/v0.3.0-beta.1/SHA256SUMS.txt) before opening it. The [older Linux preview](https://github.com/Yannam-Builds/TwinTunnel/releases/tag/v0.1.0) is separate.
 
-The Windows Beta 1 application and installer are unsigned. Check the SHA-256 sums on the release page before running them. Stable Windows packaging requires timestamped signatures on the application and installer. The older Linux preview packages are available from the [v0.1.0 release](https://github.com/Yannam-Builds/TwinTunnel/releases/tag/v0.1.0).
+> **Building from source?** The 0.3.2 code on `main` adds [provider packs](#search-providers) in JSON and ZIP. The downloads above support Torznab ZIPs only.
 
-## Browser extension
+### First download
 
-New Windows installers put TwinTunnel in %ProgramFiles%\TwinTunnel and keep settings in %APPDATA%\app.twintunnel. On upgrade, load the unpacked extension again from its new folder under %ProgramFiles%\TwinTunnel\extension. Settings → Browser extension shows the exact Chrome and Firefox folders.
-
-- **Chrome or Edge.** Extract the Chromium ZIP, open `chrome://extensions` or `edge://extensions`, enable Developer mode, then choose **Load unpacked** and select the extracted directory.
-- **Firefox.** Extract the Firefox ZIP, open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on**, and select `manifest.json`. Firefox removes temporary add-ons when it restarts.
-
-Start TwinTunnel and review cookie and referrer sharing in extension settings. First-time setup requires pairing. An approved pairing can be reused on the same browser profile. Older pairings may need consent. Capture defaults to off for new users. Private windows and Firefox containers keep their downloads in the browser. Choose Unpair with the app running to revoke access. The extension sends supported download links to a local bridge on `127.0.0.1`. For authenticated downloads it can send matching cookies and the request referrer to the desktop app. The app keeps that request context in memory, so a resumed download after restart may need to be sent from the browser again. The release zips are for local installation.
-
-## Search providers
-
-Open Search settings to add a Torznab address and API key from Jackett, Prowlarr or a compatible service. The public edition starts with an empty provider list. Local services are reached directly and remote services use TwinTunnel's routing.
-
-In either desktop interface, use **Export provider ZIP** to share configured names and feed addresses. **Import provider ZIP** restores these definitions as disabled entries. Review each address, enter your own API key and check the connection. For a service hosted on your own computer, each recipient needs their own local instance.
-
-Third-party projects can distribute a ZIP with one file at its root, named **twintunnel-providers.json**. It contains a version and a list of Torznab addresses. For example, a test definition is:
-
-    {"version":1,"providers":[{"name":"Local indexer","url":"http://127.0.0.1:9117/torznab/api"}]}
-
-Provider ZIPs carry data only. They never install a repository or execute provider code. Review the URL and provider's terms before use.
-
-## Usenet
-
-On Windows, choose **Send NZB to SABnzbd** from Downloads. This uses a local SABnzbd service and its NZB key. SABnzbd manages accounts, the queue, repair and unpacking. Its traffic follows its own routing settings.
+1. Open **Networks** and add two connections. Give each a WireGuard profile or use Cloudflare WARP. Wait until both show **Connected**.
+2. Open **Downloads**, paste a link and choose **All networks** or select the connections you want. Check the destination and start the transfer.
+3. Watch the colored progress bar. Each color shows one network’s share. If a link joins late, Android 0.3.1 can use it for the remaining parts of a range download.
 
 ## Screenshots
 
-![TwinTunnel Overview showing download traffic on two active networks](.github/assets/screenshots/overview.png)
+### Android
 
-[Networks](.github/assets/screenshots/networks.png) · [Downloads](.github/assets/screenshots/downloads.png) · [Whole PC](.github/assets/screenshots/whole-pc.png) · [Other apps](.github/assets/screenshots/other-apps.png) · [Settings](.github/assets/screenshots/settings.png)
+<p align="center">
+  <a href=".github/assets/screenshots/android/01-overview.png"><img src=".github/assets/screenshots/android/01-overview.png" width="31%" alt="Android Overview showing combined Wi-Fi and mobile traffic"></a>&nbsp;
+  <a href=".github/assets/screenshots/android/02-networks.png"><img src=".github/assets/screenshots/android/02-networks.png" width="31%" alt="Android Networks showing two connected VPN profiles"></a>&nbsp;
+  <a href=".github/assets/screenshots/android/03-downloads.png"><img src=".github/assets/screenshots/android/03-downloads.png" width="31%" alt="Android Downloads showing both networks contributing to one file"></a>
+</p>
+<p align="center"><sub>Overview &nbsp; · &nbsp; Networks &nbsp; · &nbsp; Downloads</sub></p>
 
-### Android screenshots
+### Windows
 
-| Overview | Networks | Downloads | Whole phone | Settings |
-| :---: | :---: | :---: | :---: | :---: |
-| <a href=".github/assets/screenshots/android/01-overview.png"><img src=".github/assets/screenshots/android/01-overview.png" width="145" alt="Overview showing two connected networks and their traffic"></a> | <a href=".github/assets/screenshots/android/02-networks.png"><img src=".github/assets/screenshots/android/02-networks.png" width="145" alt="Networks with per-link speed test results"></a> | <a href=".github/assets/screenshots/android/03-downloads.png"><img src=".github/assets/screenshots/android/03-downloads.png" width="145" alt="Downloads with link entry and in-app browser"></a> | <a href=".github/assets/screenshots/android/04-whole-phone.png"><img src=".github/assets/screenshots/android/04-whole-phone.png" width="145" alt="Whole phone routing and local SOCKS5 settings"></a> | <a href=".github/assets/screenshots/android/05-settings.png"><img src=".github/assets/screenshots/android/05-settings.png" width="145" alt="Settings showing download folder, torrent limits, and backup"></a> |
+<p align="center">
+  <a href=".github/assets/screenshots/networks.png"><img src=".github/assets/screenshots/networks.png" width="49%" alt="Windows Networks with adapter controls and a speed test"></a>
+  <a href=".github/assets/screenshots/whole-pc.png"><img src=".github/assets/screenshots/whole-pc.png" width="49%" alt="Whole PC routing switched off, with an explanation of DNS and routing"></a>
+</p>
+<p align="center"><sub>Networks &nbsp; · &nbsp; Whole PC</sub></p>
+
+All screenshots use sample data in the app. The speeds and locations illustrate the interface. Select an image to see it full size.
 
 ## Features
 
-- **Networks.** Assign a WireGuard profile or create a Cloudflare WARP tunnel for each adapter. Direct connections are optional. Direct HTTP uses system DNS before it binds the connection to an adapter. Selecting a direct network does not pin DNS. Tunnel downloads resolve names through their tunnel.
-- **Speed test.** On Windows and Android, open Networks to measure latency, download, and upload per link and together through the configured routes. Download and upload run for eight seconds each and use mobile data when that link is active.
-- **Downloads.** Split HTTP downloads into chunks across networks, resume interrupted downloads, and send files from the browser.
-- **Torrents.** Open magnets or `.torrent` files, pick files, prioritize downloads, and spread peers across tunnels. UDP-only magnets can ask their trackers for peers before loading the file list. Trackerless magnets may find no peers because DHT is disabled.
-- **Whole PC and other apps.** Route across the available networks with Whole PC mode or point individual apps at the local SOCKS5 proxy on `127.0.0.1:1080`.
-- **Android browser.** Choose all networks or a specific network in the browser route menu. Use Browse and download or share a link to TwinTunnel.
-- **Settings.** Back up or restore the desktop configuration. Backups are unencrypted and can contain WireGuard credentials and download history. Keep them private. On Windows, choose whether to start TwinTunnel at sign-in.
+| What you want to do | How TwinTunnel handles it |
+| --- | --- |
+| **Combine networks** | Balance connections across available links, keep a backup link in reserve, or choose specific networks for a download. Pin sites to a route and decide whether another route can take over. |
+| **Manage large files** | Pause and resume supported downloads, choose a folder each time, schedule transfers and limit simultaneous jobs. Supply a SHA-256 checksum to verify a file. Windows also supports reviewing a single-file Metalink and choosing an HTTPS mirror. |
+| **Manage torrents** | Open magnets or `.torrent` files, choose files and priorities, inspect peers and trackers, and set speed and seeding limits. DHT is disabled, so trackerless magnets may find no peers. |
+| **Protect a data allowance** | Set a monthly limit per physical connection. Profiles on that connection share the allowance. TwinTunnel stops using it at the limit. Traffic outside TwinTunnel is uncounted, so leave a margin below your carrier cap. |
+| **See what each link contributes** | Compare transfer history, upload and download rates, latency and data use. The speed test sends real traffic through active routes and can use substantial mobile data. Desktop location markers estimate network exits. |
+| **Route other apps** | On Windows, select an executable or folder, use a SOCKS5 proxy, or enable Whole PC. Android offers Whole phone mode, a built-in browser with route selection, and a local proxy for compatible apps. |
 
-A single connection uses one network. Several connections or chunks can use several networks. When direct traffic is allowed, eligible networks can carry traffic without a tunnel. Windows can still issue DNS queries through physical adapters during Whole PC mode.
+<details>
+<summary><strong>Browser extension</strong> · Capture downloads on Windows</summary>
+
+Start TwinTunnel and extract the ZIP for your browser.
+
+- **Chrome or Edge** — Open `chrome://extensions` or `edge://extensions`, enable Developer mode, choose **Load unpacked** and select the extracted directory.
+- **Firefox** — Open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on** and select `manifest.json`. Firefox removes temporary add-ons when it restarts.
+
+Open the extension settings, review sharing permissions, pair with the local app and enable capture. An existing approved pairing can be reused. To revoke access, choose **Unpair** while TwinTunnel is running.
+
+</details>
+
+## Search providers
+
+The public app starts with **no search providers**. Under **Search → Search settings**, add a Torznab endpoint from Jackett, Prowlarr or a compatible service. Each user supplies their own API key. A local endpoint refers to the device running TwinTunnel.
+
+**In the 0.3.2 source build**, choose **Import ZIP or JSON** on Android or Windows. Both formats carry the same definitions. New entries start disabled. Review the destinations before switching them on. Reimporting the same pack keeps your choices. Use **Export ZIP** or **Export JSON** to move definitions between devices. The export excludes API keys, history and enabled settings. It includes feed addresses, which can reveal private hostnames.
+
+<details>
+<summary><strong>Provider file format</strong> · Torznab and catalog compatibility</summary>
+
+A version 1 file can hold up to 32 Torznab addresses. Save the example as `twintunnel-providers.json`, or put that single file at the root of a ZIP. Replace the example address with your service. Use HTTPS for a remote indexer.
+
+```json
+{
+  "version": 1,
+  "providers": [
+    { "name": "Example indexer", "url": "https://example.org/torznab/api" }
+  ]
+}
+```
+
+Version 2 adds an optional catalog of search templates. The app checks the catalog against a built-in digest before accepting it. Editing the catalog or using a pack intended for a different build can cause an import error. A website homepage alone cannot act as a Torznab feed. Files and decompressed JSON are limited to 128 KiB. Imports never run code from the file.
+
+</details>
+
+## Security and privacy
+
+- **VPN and direct traffic.** With a VPN configured, automatic routing excludes direct links by default. Allowing direct traffic or explicitly routing an app through a direct link can reveal your regular public IP to destinations and torrent peers. Pausing a VPN does not turn its adapter into a direct route.
+- **App boundaries.** With Whole PC off, unselected programs normally use Windows networking unless they use TwinTunnel’s proxy or match a folder rule. Exact executable rules take precedence. Folder detection is best effort. For strict blocking, select the executable and disable fallback. Reconnect existing sessions after changing a rule.
+- **DNS.** Tunnel downloads resolve names through their tunnel. Direct HTTP uses system DNS. Windows can still issue DNS queries through physical adapters in Whole PC mode. Do not rely on Whole PC alone to prevent DNS leaks.
+- **Browser sessions.** The paired extension talks to a local bridge on loopback. Capture starts off. With permission, authenticated downloads can include matching cookies and the referrer. The app keeps that request context in memory. You may need to resend a link after restarting. Private windows and Firefox containers keep downloads in the browser.
+- **Search and external services.** Enabled providers receive your queries. Remote indexers use TwinTunnel’s routes. Local indexers connect directly. Safe mode hides designated adult sources but cannot classify every result. If you send an NZB to a local SABnzbd service, its own routing determines where the traffic goes.
+- **Backups and files.** Full backups are unencrypted and may contain private WireGuard keys, settings and download history. Keep them private. A checksum can detect a mismatch against a trusted digest. It cannot establish that an unknown file is safe to open.
 
 ## Build
 
-Install Rust, Node.js 24 and Python 3. On Windows, use the x64 MSVC toolchain and NSIS. On Ubuntu 24.04, install the native build dependencies:
+<details>
+<summary><strong>Windows and Linux</strong> · Rust desktop, optional web UI and browser extensions</summary>
+
+Use Rust, Node.js 24 and Python 3. Windows needs the x64 MSVC toolchain and WebView2 for the web interface. Ubuntu 24.04 needs these packages.
 
 ```sh
 sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev
 ```
+
+From the repository root, build the frontend in the same checkout as the executable.
 
 ```sh
 cd app
 npm ci
 npm run build
 cd ..
-cargo build --locked --release -p twintunnel
+cargo build --locked --release -p twintunnel --bin twintunnel
 python3 extension/build.py
+cargo test --locked -p ttcore --features search --lib
+cargo test --locked -p ttsearch --lib
 ```
 
-Build the frontend and extension in the same checkout as the executable. Give each checkout its own Cargo target directory. For a local unsigned Windows test, put NSIS on PATH and run the matching packaging command:
+On Windows use `python` if needed. For an unsigned local test installer, put NSIS on PATH and run `python scripts/package-release.py windows target/release/twintunnel.exe release-assets --test-only`.
 
-    python scripts/package-release.py windows target/release/twintunnel.exe release-assets --test-only
+</details>
 
-When building from a checkout that includes the optional personal component, append `--personal` and keep all output private. For a signed build, replace the test flag with the signing wrapper argument shown by the packaging help. The wrapper receives the staged executable and then the installer. Both signatures must be valid, timestamped and from the same signer. Keep signing credentials outside the checkout.
+<details>
+<summary><strong>Android</strong> · Kotlin, Compose and the shared Rust engine</summary>
 
-The extension outputs are in `extension/dist/`. Run `cargo test --locked -p ttcore --lib` for core unit tests. WireGuard integration tests use the Go test rig in `rig/fakevpn` and the `WG_TEST_CONF`, `WG_TEST_CONF0` and `WG_TEST_CONF1` environment variables. Generate local test profiles by running the rig. Keep the generated profiles outside Git.
-
-### Build Android
-
-Use JDK 17 or later, Android SDK 34 and NDK 27.2.12479018. Set `ANDROID_NDK_HOME` to the NDK installation. From a shell with the matching NDK toolchain, run:
+Use JDK 17 or later, Android SDK 34 and NDK 27. Set `ANDROID_NDK_HOME` to the NDK installation. In a shell with the matching NDK toolchain, run the following from the repository root.
 
 ```sh
 rustup target add aarch64-linux-android
 bash android/build-rust.sh
 cd android
-./gradlew assembleDebug
+bash ./gradlew :app:assembleDebug
 ```
 
-The debug APK is written to `android/app/build/outputs/apk/debug` relative to the repo root. A release build uses local signing properties and the corresponding keystore. Keep those files outside version control.
+The debug APK is written to `android/app/build/outputs/apk/debug`. Keep release signing properties and the keystore outside version control.
+
+</details>
 
 ## Credits
 
-- Torrent queues, file priorities, and peer and tracker views were inspired by [qBittorrent](https://www.qbittorrent.org/).
-- Per-connection balancing and whole-PC routing were inspired by [net-merge](https://github.com/net-merge/net-merge).
-- Parallel downloads across adapters and browser download handoff were inspired by [Plexo](https://github.com/anmolkapil/plexo).
+[qBittorrent](https://www.qbittorrent.org/) inspired the torrent controls, [net-merge](https://github.com/net-merge/net-merge) the traffic balancing, and [Plexo](https://github.com/anmolkapil/plexo) the parallel downloader and browser handoff. The optional search adapters draw on [TorrentSearch](https://github.com/prajwalch/TorrentSearch). Globe data comes from [Natural Earth](https://www.naturalearthdata.com/).
 
-## License
-
-MIT. See [LICENSE](LICENSE) and [third-party notices](installer/THIRD-PARTY-NOTICES.txt).
+[MIT license](LICENSE) &nbsp; · &nbsp; [Third-party notices](installer/THIRD-PARTY-NOTICES.txt)

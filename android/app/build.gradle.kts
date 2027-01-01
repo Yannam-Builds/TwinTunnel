@@ -6,10 +6,13 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// Release signing: android/keystore.properties (not shared) points at the keystore.
+// A release can use private signing properties outside this checkout.
+val signingProperties = providers.environmentVariable("TT_ANDROID_KEYSTORE_PROPERTIES")
+    .map { rootProject.file(it) }
+    .orElse(rootProject.file("keystore.properties"))
+    .get()
 val keyProps = Properties().apply {
-    val f = rootProject.file("keystore.properties")
-    if (f.exists()) f.inputStream().use { load(it) }
+    if (signingProperties.isFile) signingProperties.inputStream().use { load(it) }
 }
 
 android {
@@ -20,15 +23,15 @@ android {
         applicationId = "app.twintunnel"
         minSdk = 29
         targetSdk = 34
-        versionCode = 24
-        versionName = "0.3.0"
+        versionCode = 26
+        versionName = "0.3.2"
         ndk { abiFilters += "arm64-v8a" }
     }
 
     signingConfigs {
         if (keyProps.isNotEmpty()) {
             create("release") {
-                storeFile = rootProject.file(keyProps.getProperty("storeFile"))
+                storeFile = signingProperties.parentFile.toPath().resolve(keyProps.getProperty("storeFile")).toFile()
                 storePassword = keyProps.getProperty("storePassword")
                 keyAlias = keyProps.getProperty("keyAlias")
                 keyPassword = keyProps.getProperty("keyPassword")

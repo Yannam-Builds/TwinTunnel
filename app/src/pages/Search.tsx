@@ -357,28 +357,8 @@ function SearchSettings({ open, onOpenChange, cfg, onChange }: { open: boolean; 
     if (r) onChange(r)
   }
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} title="Search settings" description="Which sites each search asks. Every request goes through your networks and tunnels." wide>
+    <Dialog open={open} onOpenChange={onOpenChange} title="Search settings" description="Choose which providers receive your searches. Local indexers connect directly." wide>
       <div className="space-y-6">
-        {GROUPS.filter(g => !(cfg.safe && g.title === 'Adult') && cfg.providers.some(g.test)).map((g) => (
-          <section key={g.title}>
-            <Label>{g.title}</Label>
-            <div className="divide-y divide-line rounded-xl ring-1 ring-inset ring-line">
-              {cfg.providers.filter(g.test).map((p) => (
-                <div key={p.id} className="flex items-center gap-3 px-3 py-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 text-sm">
-                      {p.name}
-                      {p.note && <Tip content={p.note}><TriangleAlert className="size-3.5 text-amber-300" /></Tip>}
-                    </div>
-                    <div className="truncate text-xs text-faint">{p.categories.map(catLabel).join(' · ')}</div>
-                  </div>
-                  <Switch checked={p.on} onCheckedChange={(v) => set('set_search_provider', { id: p.id, on: v })} label={`Search ${p.name}`} tip={`${p.on ? 'Stop searching' : 'Include'} ${p.name}`} />
-                </div>
-              ))}
-            </div>
-          </section>
-        ))}
-
         <section>
           <Label help="Jackett, Prowlarr or any Torznab indexer. One on this PC or your local network is reached directly; others go through the tunnels.">Your indexers</Label>
           <div className="divide-y divide-line rounded-xl ring-1 ring-inset ring-line">
@@ -396,7 +376,7 @@ function SearchSettings({ open, onOpenChange, cfg, onChange }: { open: boolean; 
               <Plus className="size-4" /> Add a Torznab indexer
             </button>
           </div>
-          <ProviderZip onChange={onChange} canExport={cfg.indexers.length > 0} />
+          <ProviderZip onChange={onChange} canExport={cfg.indexers.length > 0 || cfg.providers.length > 0} />
         </section>
 
         <section className="space-y-3">
@@ -430,6 +410,25 @@ function SearchSettings({ open, onOpenChange, cfg, onChange }: { open: boolean; 
             </div>
           </div>
         </section>
+        {GROUPS.filter(g => !(cfg.safe && g.title === 'Adult') && cfg.providers.some(g.test)).map((g) => (
+          <section key={g.title}>
+            <Label>{g.title}</Label>
+            <div className="divide-y divide-line rounded-xl ring-1 ring-inset ring-line">
+              {cfg.providers.filter(g.test).map((p) => (
+                <div key={p.id} className="flex items-center gap-3 px-3 py-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 text-sm">
+                      {p.name}
+                      {p.note && !p.id.startsWith("site:") && <Tip content={p.note}><TriangleAlert className="size-3.5 text-amber-300" /></Tip>}
+                    </div>
+                    <div className="truncate text-xs text-faint">{[...p.categories.map(catLabel), p.url.replace(/^https:\/\//, '')].join(' · ')}</div>
+                  </div>
+                  <Switch checked={p.on} onCheckedChange={(v) => set('set_search_provider', { id: p.id, on: v })} label={`Search ${p.name}`} tip={`${p.on ? 'Stop searching' : 'Include'} ${p.name}`} />
+                </div>
+              ))}
+            </div>
+          </section>
+        ))}
       </div>
       {adding && <IndexerDialog ix={adding === 'new' ? null : adding} onClose={() => setAdding(null)} onSaved={onChange} />}
     </Dialog>
@@ -483,34 +482,35 @@ function ProviderZip({ onChange, canExport }: { onChange: (settings: Settings) =
   const importZip = () => {
     const input = document.createElement('input')
     input.type = 'file'
-    input.accept = '.zip,application/zip'
+    input.accept = '.zip,.json,application/zip,application/json'
     input.onchange = () => {
       const file = input.files?.[0]
       if (!file) return
       void act(async () => {
-        if (file.size > 128 * 1024) throw Error('Provider ZIP is too large.')
+        if (file.size > 128 * 1024) throw Error('Provider file is too large.')
         const bytes = new Uint8Array(await file.arrayBuffer())
         const data = btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''))
         const result = await call<{ added: number; settings: Settings }>('import_indexers_zip', { data })
         onChange(result.settings)
-        toast.success(result.added ? 'Providers added. Edit them to enter your API keys.' : 'These providers are already listed.')
+        toast.success(result.added ? 'Providers added. Review them before enabling.' : 'These providers are already listed.')
       })
     }
     input.click()
   }
-  const exportZip = () => act(async () => {
-    const { data } = await call<{ data: string }>('export_indexers_zip')
+  const exportPack = (json: boolean) => act(async () => {
+    const { data } = await call<{ data: string }>('export_indexers_zip', { json })
     const bytes = Uint8Array.from(atob(data), byte => byte.charCodeAt(0))
     const download = document.createElement('a')
-    download.href = URL.createObjectURL(new Blob([bytes], { type: 'application/zip' }))
-    download.download = 'twintunnel-providers.zip'
+    download.href = URL.createObjectURL(new Blob([bytes], { type: json ? 'application/json' : 'application/zip' }))
+    download.download = json ? 'twintunnel-providers.json' : 'twintunnel-providers.zip'
     download.click()
     window.setTimeout(() => URL.revokeObjectURL(download.href), 5000)
   })
   return (
     <div className="mt-3 flex flex-wrap gap-2">
-      <Button onClick={importZip} tip="Load addresses from a provider ZIP. Imported providers start disabled.">Import provider ZIP</Button>
-      <Button disabled={!canExport} onClick={exportZip} tip="Download provider addresses without API keys or settings.">Export provider ZIP</Button>
+      <Button onClick={importZip} tip="Open a provider ZIP or JSON file. Imported providers start disabled.">Import ZIP or JSON</Button>
+      <Button disabled={!canExport} onClick={() => exportPack(false)} tip="Download provider addresses without API keys or settings.">Export ZIP</Button>
+      <Button disabled={!canExport} onClick={() => exportPack(true)} tip="Save provider definitions as JSON without keys or history.">Export JSON</Button>
     </div>
   )
 }

@@ -1929,28 +1929,6 @@ impl TransferPages {
                 );
                 ScrollArea::vertical().id_salt("torrent-search-config-scroll").max_height(380.0).show(ui, |ui| {
                 let safe = cfg["safe"] != false;
-                for group in ["General", "Anime", "Adult"] {
-                    if group == "Adult" && safe { continue; }
-                    let group_rows = array(cfg, "providers").iter().filter(|p| {
-                        let special = p["nsfw"] == true;
-                        let anime = array(p, "categories") == [json!("anime")]
-                            || matches!(string(p, "id"), "nyaa" | "anirena" | "dmhy");
-                        group == if special { "Adult" } else if anime { "Anime" } else { "General" }
-                    }).collect::<Vec<_>>();
-                    if group_rows.is_empty() { continue; }
-                    ui.label(RichText::new(group).strong());
-                    for provider in group_rows {
-                        let name = string(provider, "name");
-                        let mut enabled = provider["on"] == true;
-                        let response = ui.checkbox(&mut enabled, name).on_hover_text(format!("Include {name} in torrent searches"));
-                        let note = string(provider, "note");
-                        if !note.is_empty() { muted(ui, note); }
-                        if response.changed() {
-                            fire(out, "set_search_provider", json!({"id":provider["id"],"on":enabled}));
-                        }
-                    }
-                    ui.add_space(7.0);
-                }
                 ui.label(RichText::new("Your indexers").strong());
                 muted(ui, "Jackett, Prowlarr or another Torznab indexer. Local network indexers are reached directly.");
                 for indexer in array(cfg, "indexers") {
@@ -1978,14 +1956,17 @@ impl TransferPages {
                     self.indexer = Some(IndexerEdit { id: None, name: String::new(), url: String::new(), key: String::new(), pending: false });
                 }
                 ui.horizontal_wrapped(|ui| {
-                    if button_enabled(ui, "Import provider ZIP", live, "Import provider addresses. Enter your own keys before enabling them.").clicked() {
+                    if button_enabled(ui, "Import ZIP or JSON", live, "Import provider definitions. Review each site before enabling it.").clicked() {
                         if let Some(path) = pick_path(Picker::ImportProviders, None) {
                             fire(out, "import_indexers_file", json!({"path": path}));
                         }
                     }
-                    if button_enabled(ui, "Export provider ZIP", live && !array(cfg, "indexers").is_empty(), "Share provider addresses without API keys.").clicked() {
-                        if let Some(path) = pick_path(Picker::ExportProviders, None) {
-                            fire(out, "export_indexers_file", json!({"path": path}));
+                    let can_export = live && (!array(cfg, "indexers").is_empty() || !array(cfg, "providers").is_empty());
+                    for (label, picker) in [("Export ZIP", Picker::ExportProviders), ("Export JSON", Picker::ExportProvidersJson)] {
+                        if button_enabled(ui, label, can_export, "Share definitions without API keys, history or enabled settings.").clicked() {
+                            if let Some(path) = pick_path(picker, None) {
+                                fire(out, "export_indexers_file", json!({"path": path}));
+                            }
                         }
                     }
                 });
@@ -2010,6 +1991,28 @@ impl TransferPages {
                     combo(ui, "torrent-search-dns", &mut value, &options, "Choose which DNS server looks up search sites");
                     if value != before { fire(out, "set_search_options", json!({"doh":value})); }
                 });
+                for group in ["General", "Anime", "Adult"] {
+                    if group == "Adult" && safe { continue; }
+                    let group_rows = array(cfg, "providers").iter().filter(|p| {
+                        let special = p["nsfw"] == true;
+                        let anime = array(p, "categories") == [json!("anime")]
+                            || matches!(string(p, "id"), "nyaa" | "anirena" | "dmhy");
+                        group == if special { "Adult" } else if anime { "Anime" } else { "General" }
+                    }).collect::<Vec<_>>();
+                    if group_rows.is_empty() { continue; }
+                    ui.label(RichText::new(group).strong());
+                    for provider in group_rows {
+                        let name = string(provider, "name");
+                        let mut enabled = provider["on"] == true;
+                        let response = ui.checkbox(&mut enabled, name).on_hover_text(format!("Include {name} in torrent searches"));
+                        let note = string(provider, "note");
+                        if !note.is_empty() { muted(ui, note); }
+                        if response.changed() {
+                            fire(out, "set_search_provider", json!({"id":provider["id"],"on":enabled}));
+                        }
+                    }
+                    ui.add_space(7.0);
+                }
             });
                 button(ui, "Done", "Close search settings").clicked()
             },
@@ -5174,6 +5177,7 @@ pub enum Picker {
     ExportBookmarks,
     ImportProviders,
     ExportProviders,
+    ExportProvidersJson,
     // @personal-end
     WireGuard,
     ExportWireGuard,
@@ -5282,7 +5286,10 @@ pub fn pick_path(kind: Picker, initial: Option<&Path>) -> Option<PathBuf> {
             None,
         ),
         Picker::ImportProviders => (
-            "Import providers", "Provider ZIP (*.zip)\0*.zip\0", "zip", None,
+            "Import providers", "Providers (*.zip, *.json)\0*.zip;*.json\0", "zip", None,
+        ),
+        Picker::ExportProvidersJson => (
+            "Export providers", "Provider JSON (*.json)\0*.json\0", "json", Some("twintunnel-providers.json"),
         ),
         Picker::ExportProviders => (
             "Export providers", "Provider ZIP (*.zip)\0*.zip\0", "zip", Some("twintunnel-providers.zip"),

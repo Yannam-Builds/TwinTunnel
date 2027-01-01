@@ -65,9 +65,10 @@ fun App(store: Store) {
     val state = store.s
     val restartRequired = state?.let { it.restartRequired || it.restoreNeedsRetry } == true
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(store.visible) {
+        if (!store.visible) return@LaunchedEffect
         while (true) {
-            if (store.visible) store.refresh()
+            store.refresh()
             delay(1000)
         }
     }
@@ -77,7 +78,7 @@ fun App(store: Store) {
             val item = snapshotFlow {
                 val s = store.s
                 if (s != null && !s.restartRequired && !s.restoreNeedsRetry && !store.restoring &&
-                    store.choosing == null && !browsing && !setup) store.incoming.firstOrNull() else null
+                    store.choosing == null && store.review == null && !browsing && !setup) store.incoming.firstOrNull() else null
             }.filterNotNull().first()
             page = Page.Downloads
             if (item is Incoming.Page) {
@@ -115,6 +116,7 @@ fun App(store: Store) {
             TopBar(store)
             Box(Modifier.weight(1f)) {
                 val s = store.s
+                if (s != null) Globe(page, store.visible && !browsing && !setup)
                 if (s == null) Starting(store.offline)
                 else Crossfade(page, animationSpec = tween(160), label = "page") { p ->
                     when (p) {
@@ -137,6 +139,10 @@ fun App(store: Store) {
         if (id != null) androidx.compose.runtime.key(id) { ChooseFiles(store, id) { store.closeChoosing(id) } }
         if (browsing) androidx.compose.runtime.key(browseTo) { Browser(store, browseTo, onClose = { browsing = false; browseTo = null }, onStarted = { page = Page.Downloads }) }
         if (setup && store.s != null) SetupWizard(store) { setup = false }
+        val review = store.review
+        if (review != null && state != null && !setup) androidx.compose.runtime.key(review) {
+            ReviewDownload(store, state, review)
+        }
     }
 }
 

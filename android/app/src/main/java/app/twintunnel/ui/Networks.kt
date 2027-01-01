@@ -51,7 +51,7 @@ fun Networks(store: Store, s: State) {
     val down = s.links.sumOf { it.down }
     PageList {
         item {
-            Header("Networks", "Each network is one connection on this phone with its own VPN tunnel. New connections go to whichever is least busy, so downloads use all of them at once.")
+            Header("Networks", "Use Wi-Fi and mobile data together. Downloads can use both when the server supports separate parts.")
             Button("Add network", { adding = true }, Modifier.fillMaxWidth(), V.Primary, R.drawable.ic_plus, tip = "Add a connection (Wi-Fi, mobile data) with its own tunnel.")
         }
         if (s.links.isNotEmpty()) item { SpeedTestCard(store, s) }
@@ -63,7 +63,7 @@ fun Networks(store: Store, s: State) {
                         Txt("Networks without a VPN", T.strong)
                         Txt(
                             if (s.settings.allowDirect) "They are used alongside the tunnels. Their traffic shows your real address."
-                            else "They stay unused while you have VPN networks, so nothing leaves with your real address.",
+                            else "Direct traffic stays off even when your saved VPNs are paused. Turning this on exposes your real IP on direct connections.",
                             T.xsMuted, Modifier.padding(top = 2.dp),
                         )
                     }
@@ -187,6 +187,7 @@ private fun NetworkCard(store: Store, l: Link, share: Float) {
                     Row(verticalAlignment = Alignment.CenterVertically) { StateDot(l); Spacer(Modifier.width(6.dp)); Txt(STATE_LABEL[l.state] ?: l.state, T.xsMuted, maxLines = 1) }
                 }
             }
+            if (l.state == "vpn_required") Txt(stateText(l), T.xs, Modifier.padding(top = 6.dp), color = C.amberSoft)
             if (l.state == "error" && l.detail != null) Txt(l.detail, T.xs, Modifier.padding(top = 6.dp), maxLines = 3, color = C.bad)
             Row(Modifier.fillMaxWidth().padding(top = 16.dp)) {
                 val (dv, du) = rate(l.down)

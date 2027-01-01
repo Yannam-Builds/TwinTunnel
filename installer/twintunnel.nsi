@@ -6,7 +6,7 @@ Unicode true
 !include "extension-files.nsh"
 
 !define APP "TwinTunnel"
-!define VERSION "0.3.0"
+!define VERSION "0.3.2"
 !define EXE "twintunnel.exe"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP}"
 Var SetupResult

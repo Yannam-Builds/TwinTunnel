@@ -485,6 +485,18 @@ pub(super) fn prepare_part(d: &Downloads, item: &Arc<Item>, part: &Path, total: 
     Ok(file)
 }
 
+/// Compare identities, not labels. Only the freshly filtered routes may acquire workers.
+fn lane_changes<'a, T>(active: &[Arc<T>], eligible: &'a [Arc<T>]) -> (bool, Vec<&'a Arc<T>>) {
+    let joining: Vec<_> = eligible.iter()
+        .filter(|next| !active.iter().any(|old| Arc::ptr_eq(old, next)))
+        .collect();
+    if !eligible.is_empty() && joining.len() == eligible.len() {
+        (true, vec![])
+    } else {
+        (false, joining)
+    }
+}
+
 /// True when the networks it should use have changed (the main one is back, so the backup should
 /// rest): run it again, from where it is.
 async fn run_on(d: &Arc<Downloads>, item: &Arc<Item>, cancel: &CancellationToken, moved_at: Option<Instant>) -> Result<bool> {
@@ -557,43 +569,68 @@ async fn run_on(d: &Arc<Downloads>, item: &Arc<Item>, cancel: &CancellationToken
         queue,
         ..Work::default()
     }));
-    let mut tasks = vec![];
     let round = cancel.child_token();
-    let mut lanes = vec![];
-    let clients: Vec<_> = links.iter().map(|link| client_for(d, link, &rec.networks, &rec.source, extra.as_deref()))
-        .collect::<Result<_>>()?;
-    for (link, client) in links.iter().zip(clients) {
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut lanes = Vec::new();
+    let start = |link: &Arc<Link>, client: fetch::Client, tasks: &mut tokio::task::JoinSet<Arc<Link>>| {
         let lane = Arc::new(Lane::new());
-        lanes.push((link.clone(), lane.clone()));
         for slot in 0..STREAMS_PER_NETWORK {
             let (d, item, work, round, link, client, url, part, lane) =
                 (d.clone(), item.clone(), work.clone(), round.clone(), link.clone(), client.clone(), url.clone(), part.clone(), lane.clone());
-            tasks.push(tokio::spawn(async move { worker(&d, &item, &work, &round, &link, &lane, slot, &client, &url, &part, total, cs).await }));
+            tasks.spawn(async move {
+                worker(&d, &item, &work, &round, &link, &lane, slot, &client, &url, &part, total, cs).await;
+                link
+            });
         }
+        (link.clone(), lane, STREAMS_PER_NETWORK)
+    };
+    let make_client = |link: &Arc<Link>| client_for(d, link, &rec.networks, &rec.source, extra.as_deref());
+    let clients: Vec<_> = links.iter().map(make_client).collect::<Result<_>>()?;
+    for (link, client) in links.iter().zip(clients) {
+        lanes.push(start(link, client, &mut tasks));
     }
-    // every two seconds, each network's stream count follows what it delivers
-    let mut all = futures_util::future::join_all(tasks);
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     tick.tick().await;
     let mut elsewhere = 0;
     let saved = loop {
         tokio::select! {
-            _ = &mut all => break checkpoint(&work, item, file.sync_all()).await,
-            _ = tick.tick() => {
+            result = tasks.join_next() => match result {
+                None => break checkpoint(&work, item, file.sync_all()).await,
+                Some(Ok(link)) => {
+                    // Once the last stream exits, a reconnected link can join again.
+                    lanes.retain_mut(|(active, _, running)| {
+                        if Arc::ptr_eq(active, &link) { *running -= 1; }
+                        *running != 0
+                    });
+                }
+                Some(Err(error)) => {
+                    round.cancel();
+                    while tasks.join_next().await.is_some() {}
+                    break Err(anyhow!("Download worker stopped unexpectedly: {error}"));
+                }
+            },
+            _ = tick.tick(), if !round.is_cancelled() => {
                 if let Err(error) = checkpoint(&work, item, file.sync_all()).await {
                     round.cancel();
-                    all.await;
+                    while tasks.join_next().await.is_some() {}
                     break Err(error);
                 }
-                for (link, lane) in &lanes {
+                for (link, lane, _) in &lanes {
                     let cap = if d.engine.realtime_on(link) { 1 } else { STREAMS_PER_NETWORK };
                     lane.adjust(cap);
                 }
-                // none of its networks would be chosen now, for a few checks in a row
                 let now = links_for(d, &rec.networks, &rec.source, &url);
-                let moved = !now.is_empty() && !links.iter().any(|l| now.iter().any(|n| Arc::ptr_eq(n, l)));
-                // (not again soon: moving drops the pieces under way, and a shaky network would never finish one)
+                let active: Vec<_> = lanes.iter().map(|(link, _, _)| link.clone()).collect();
+                let (moved, joining) = lane_changes(&active, &now);
+                // Only join an existing route when it still has eligible workers. Reuse
+                // the same queue and checkpoint so no in-flight pieces are discarded.
+                for link in joining {
+                    if let Ok(client) = make_client(link) {
+                        lanes.push(start(link, client, &mut tasks));
+                    }
+                }
+                // A full tier change still drains the old round before switching.
                 let settled = moved_at.is_none_or(|at| at.elapsed() > Duration::from_secs(300));
                 elsewhere = if moved && settled { elsewhere + 1 } else { 0 };
                 if elsewhere == 3 { round.cancel(); }
@@ -1047,6 +1084,23 @@ async fn fetch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobile_joins_a_running_wifi_download_without_restarting_it() {
+        let wifi = Arc::new("Wi-Fi");
+        let mobile = Arc::new("Mobile");
+        let both = [wifi.clone(), mobile.clone()];
+        let (moved, joining) = lane_changes(std::slice::from_ref(&wifi), &both);
+        assert!(!moved);
+        assert_eq!(joining, vec![&mobile]);
+        assert_eq!(lane_changes(&both, &both), (false, vec![]));
+        assert_eq!(lane_changes(&both, std::slice::from_ref(&wifi)), (false, vec![]));
+        assert_eq!(lane_changes(&both, &[]), (false, vec![]));
+        assert_eq!(lane_changes(std::slice::from_ref(&wifi), std::slice::from_ref(&mobile)), (true, vec![]));
+        let replacement = [wifi, Arc::new("Mobile")];
+        let (moved, joining) = lane_changes(&both, &replacement);
+        assert!(!moved && joining.len() == 1 && Arc::ptr_eq(joining[0], &replacement[1]));
+    }
 
     #[test]
     fn only_the_first_finished_copy_keeps_its_network_credit() {

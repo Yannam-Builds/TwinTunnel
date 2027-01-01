@@ -13,6 +13,20 @@ use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ttsearch::torznab::Indexer;
+use ttsearch::catalog::Site;
+use sha2::{Digest,Sha256};
+
+// Only the reviewed, data-only catalog can supply requests or selectors. No arbitrary
+// web destinations from a downloaded file. Torznab addresses retain their own checks.
+fn check_catalog(sites: &[Site]) -> Result<()> {
+    if sites.is_empty() { return Ok(()); }
+    let digest = hex::encode(Sha256::digest(serde_json::to_vec(sites)?));
+    ensure!(digest == "8b7ace1f4804896131b6a85bfd91ac6e1294af869f17ac7e13282271f05524e3",
+        "Unrecognized catalog. Use an unmodified provider pack supported by this build.");
+    for site in sites { site.check()?; }
+    Ok(())
+}
+
 use base64::Engine as _;
 use std::io::{Cursor, Read, Write};
 
@@ -25,6 +39,8 @@ const PROVIDERS_ENTRY: &str = "twintunnel-providers.json";
 struct ProviderBundle {
     version: u8,
     providers: Vec<ProviderAddress>,
+    #[serde(default, skip_serializing_if="Vec::is_empty")]
+    catalog: Vec<Site>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -45,18 +61,23 @@ fn indexer_address(input: &str) -> Result<url::Url> {
 }
 
 fn provider_bundle(data: &str) -> Result<ProviderBundle> {
-    ensure!(data.len() <= MAX_PROVIDER_ZIP.div_ceil(3) * 4, "Provider ZIP is too large");
+    ensure!(data.len() <= MAX_PROVIDER_ZIP.div_ceil(3) * 4, "Provider file is too large");
     let bytes = base64::engine::general_purpose::STANDARD.decode(data).context("Invalid provider ZIP")?;
-    ensure!(bytes.len() <= MAX_PROVIDER_ZIP, "Provider ZIP is too large");
-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).context("Invalid provider ZIP")?;
-    ensure!(zip.len() == 1, "The ZIP must contain only {PROVIDERS_ENTRY}");
-    let file = zip.by_index(0)?;
-    ensure!(file.is_file() && file.name()? == PROVIDERS_ENTRY, "The ZIP must contain only {PROVIDERS_ENTRY}");
-    let mut json = Vec::new();
-    file.take((MAX_PROVIDER_ZIP + 1) as u64).read_to_end(&mut json)?;
-    ensure!(json.len() <= MAX_PROVIDER_ZIP, "Provider ZIP is too large");
-    let bundle: ProviderBundle = serde_json::from_slice(&json).context("Invalid provider list")?;
-    ensure!(bundle.version == 1 && bundle.providers.len() <= MAX_INDEXERS, "Unsupported provider list version or size");
+    ensure!(bytes.len() <= MAX_PROVIDER_ZIP, "Provider file is too large");
+    let json = if bytes.starts_with(b"PK") {
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).context("Invalid provider ZIP")?;
+        ensure!(zip.len() == 1, "The ZIP must contain only {PROVIDERS_ENTRY}");
+        let file = zip.by_index(0)?;
+        ensure!(file.is_file() && file.name()? == PROVIDERS_ENTRY, "The ZIP must contain only {PROVIDERS_ENTRY}");
+        let mut json = Vec::new();
+        file.take((MAX_PROVIDER_ZIP + 1) as u64).read_to_end(&mut json)?;
+        ensure!(json.len() <= MAX_PROVIDER_ZIP, "Provider file is too large");
+        json
+    } else { bytes };
+    let json = json.strip_prefix(&[0xef,0xbb,0xbf]).unwrap_or(&json);
+    let bundle: ProviderBundle = serde_json::from_slice(json).context("Invalid provider list")?;
+    ensure!(bundle.version == (if bundle.catalog.is_empty() { 1 } else { 2 }) && bundle.providers.len() <= MAX_INDEXERS, "Unsupported provider list version or size");
+    check_catalog(&bundle.catalog)?;
     Ok(bundle)
 }
 
@@ -74,6 +95,7 @@ struct Prefs {
     /// DNS-over-HTTPS server id, or None to let the tunnel's DNS answer.
     doh: Option<String>,
     indexers: Vec<Indexer>,
+    catalog: Vec<Site>,
     /// Newest first.
     history: Vec<String>,
     /// Remembers searches at all.
@@ -83,7 +105,7 @@ struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { providers: None, safe: true, doh: None, indexers: vec![], history: vec![], keep_history: true, bookmarks: vec![] }
+        Prefs { providers: None, safe: true, doh: None, indexers: vec![], catalog: vec![], history: vec![], keep_history: true, bookmarks: vec![] }
     }
 }
 
@@ -157,7 +179,10 @@ fn clean_indexer_hit(hit: &mut ttsearch::Hit, ix: &Indexer) {
 impl Search {
     pub fn load(dir: &Path) -> Search {
         let path = dir.join("search.json");
-        let prefs = crate::store::read_json_checked(&path);
+        let prefs = crate::store::read_json_checked::<Prefs>(&path).and_then(|prefs| {
+            if let Some(p) = &prefs { check_catalog(&p.catalog)?; }
+            Ok(prefs)
+        });
         Search {
             path,
             load_error: prefs.is_err(),
@@ -213,14 +238,12 @@ impl Search {
         self.check_loaded()?;
         let p = self.prefs.lock().unwrap();
         let on = Self::enabled(&p);
-        let list: Vec<Value> = ttsearch::providers()
-            .into_iter()
-            .map(|i| {
-                let mut v = serde_json::to_value(&i).unwrap_or_default();
-                v["on"] = json!(on.iter().any(|o| o == i.id));
-                v
-            })
-            .collect();
+        let list: Vec<Value> = p.catalog.iter().map(|site| {
+            let origin = site.origin().unwrap_or_default();
+            json!({"id":site.key(),"name":site.name,"categories":[site.group],"url":origin,
+                "note":origin,"nsfw":site.group=="porn","cloudflare":false,
+                "on":on.contains(&site.key())})
+        }).collect();
         Ok(json!({
             "providers": list,
             "safe": p.safe,
@@ -234,10 +257,8 @@ impl Search {
     }
 
     pub fn set_provider(&self, id: &str, on: bool) -> Result<()> {
-        if !ttsearch::providers().iter().any(|p| p.id == id) {
-            bail!("unknown search provider {id}");
-        }
         self.change(false, |p| {
+            ensure!(p.catalog.iter().any(|site| site.key()==id), "Unknown search provider");
             let mut list = Self::enabled(p);
             list.retain(|x| x != id);
             if on {
@@ -325,13 +346,14 @@ impl Search {
                 Ok(())
             });
         }
-        let (enabled, safe, indexers) = {
+        let (enabled, safe, indexers, catalog) = {
             let p = self.prefs.lock().unwrap();
-            (Self::enabled(&p), p.safe, p.indexers.clone())
+            (Self::enabled(&p), p.safe, p.indexers.clone(), p.catalog.clone())
         };
         let plan = ttsearch::Plan {
             category: ttsearch::Category::parse(category),
             enabled: &enabled,
+            catalog: &catalog,
             safe,
             indexers: &indexers,
             local: &local,
@@ -435,7 +457,9 @@ impl Search {
         })
     }
 
-    pub fn export_indexers(&self) -> Result<String> {
+    pub fn export_indexers(&self) -> Result<String> { self.export_pack(false) }
+
+    pub fn export_pack(&self, as_json: bool) -> Result<String> {
         self.check_loaded()?;
         let p = self.prefs.lock().unwrap();
         ensure!(p.indexers.len() <= MAX_INDEXERS, "Remove extra indexers before exporting. A provider ZIP supports 32 entries.");
@@ -450,13 +474,16 @@ impl Search {
             ensure!(!has_key, "Remove API keys from provider names or addresses before exporting");
             Ok(ProviderAddress { name: name.to_owned(), url })
         }).collect::<Result<Vec<_>>>()?;
+        let json = serde_json::to_vec(&ProviderBundle {
+            version: if p.catalog.is_empty() { 1 } else { 2 }, providers, catalog: p.catalog.clone()
+        })?;
+        ensure!(json.len() <= MAX_PROVIDER_ZIP, "Provider file is too large");
+        if as_json { return Ok(base64::engine::general_purpose::STANDARD.encode(json)); }
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         zip.start_file(PROVIDERS_ENTRY, zip::write::SimpleFileOptions::default())?;
-        let json = serde_json::to_vec(&ProviderBundle { version: 1, providers })?;
-        ensure!(json.len() <= MAX_PROVIDER_ZIP, "Provider ZIP is too large");
         zip.write_all(&json)?;
         let bytes = zip.finish()?.into_inner();
-        ensure!(bytes.len() <= MAX_PROVIDER_ZIP, "Provider ZIP is too large");
+        ensure!(bytes.len() <= MAX_PROVIDER_ZIP, "Provider file is too large");
         Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
     }
 
@@ -470,6 +497,12 @@ impl Search {
         }).collect::<Result<Vec<_>>>()?;
         let mut added = 0;
         self.change(false, |p| {
+            if !bundle.catalog.is_empty() && p.catalog.is_empty() {
+                // Older private builds also have saved IDs. They must never opt a new site in.
+                if let Some(enabled) = &mut p.providers { enabled.retain(|id| !id.starts_with("site:")); }
+                added += bundle.catalog.len();
+                p.catalog = bundle.catalog;
+            }
             for (name, url) in providers {
                 if p.indexers.iter().any(|ix| ttsearch::torznab::api_url(&ix.url) == ttsearch::torznab::api_url(&url)) {
                     continue;
@@ -592,6 +625,51 @@ fn is_torrent(bytes: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn provider_json_requires_supported_versions_and_known_catalogs() {
+        let dir = tmp();
+        let search = Search::load(&dir);
+        let encode = |v: Value| base64::engine::general_purpose::STANDARD.encode(v.to_string());
+        for v in [
+            json!({"version":2,"providers":[],"catalog":[]}),
+            json!({"version":1,"providers":[{"name":"Invalid","url":"file:///bad"}]}),
+            json!({"version":1,"providers":[],"code":"invalid"}),
+            json!({"version":2,"providers":[],"catalog":[{"id":"test","name":"test","url":"https://example.org","kind":"html","group":"all","row":"p","title":"a","size":"","seeds":""}]}),
+        ] { assert!(search.import_indexers(&encode(v)).is_err()); }
+        let v = json!({"version":1,"providers":[{"name":"Test","url":"https://example.org/api"}]});
+        assert_eq!(search.import_indexers(&encode(v)).unwrap(),1);
+        assert_eq!(search.import_indexers(&search.export_pack(true).unwrap()).unwrap(),0);
+        assert_eq!(search.settings().unwrap()["indexers"][0]["on"],false);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[ignore = "requires external, unbundled catalog"]
+    fn external_catalog_round_trip() {
+        let folder = PathBuf::from(std::env::var_os("TT_CATALOG_TEST").unwrap());
+        for ext in ["json", "zip"] {
+            let dir = tmp();
+            let search = Search::load(&dir);
+            let pack = std::fs::read(folder.join(format!("TwinTunnel-Providers.{ext}"))).unwrap();
+            let data = base64::engine::general_purpose::STANDARD.encode(pack);
+            assert_eq!(search.import_indexers(&data).unwrap(),49);
+            let settings=search.settings().unwrap();
+            let sites=settings["providers"].as_array().unwrap();
+            assert!(sites.iter().all(|s|s["on"]==false));
+            search.set_provider(sites[0]["id"].as_str().unwrap(),true).unwrap();
+            assert_eq!(search.import_indexers(&data).unwrap(),0);
+            let saved = Search::load(&dir);
+            assert_eq!(saved.settings().unwrap()["providers"][0]["on"],true);
+            let dir2=tmp();
+            let copy=Search::load(&dir2);
+            assert_eq!(copy.import_indexers(&saved.export_pack(ext=="zip").unwrap()).unwrap(),49);
+            assert_eq!(copy.settings().unwrap()["providers"][0]["on"],false);
+            let _=std::fs::remove_dir_all(dir);
+            let _=std::fs::remove_dir_all(dir2);
+        }
+    }
+
+
     #[test]
     fn provider_zip_round_trip_never_imports_keys_or_enables_indexers() {
         let temp = std::env::temp_dir().join(format!("tt-provider-bundle-{}", uuid::Uuid::new_v4()));

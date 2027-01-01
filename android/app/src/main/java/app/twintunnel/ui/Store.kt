@@ -30,6 +30,17 @@ sealed class Incoming {
     data class Page(val url: String) : Incoming()
 }
 
+data class DownloadOptions(val networks: List<String> = emptyList(), val dir: String? = null, val name: String? = null, val sha256: String? = null)
+
+class DownloadReview(
+    val title: String,
+    val httpSource: String?,
+    val options: DownloadOptions,
+    val http: Boolean = httpSource != null,
+    val note: String? = null,
+    val start: (DownloadOptions, (String) -> Unit, () -> Unit) -> Job,
+)
+
 /** The engine's state for the UI, refreshed every second while the app is on screen. */
 class Store(private val scope: CoroutineScope, val toasts: Toasts) {
     var s by mutableStateOf<State?>(null)
@@ -51,8 +62,29 @@ class Store(private val scope: CoroutineScope, val toasts: Toasts) {
     }
     var incoming by mutableStateOf<List<Incoming>>(emptyList())
     private var importing: Job? = null
+    var review by mutableStateOf<DownloadReview?>(null)
+        private set
+
+    fun offerDownload(request: DownloadReview, forceReview: Boolean = false) {
+        if (review != null) return
+        if (forceReview || s?.settings?.askDownloadFolder == true) review = request
+        else request.start(request.options, toasts::error) {}
+    }
+
+    fun finishReview(request: DownloadReview) {
+        if (review === request) review = null
+    }
 
     suspend fun importIncoming(ctx: Context, item: Incoming) {
+        if (s?.settings?.askDownloadFolder == true) {
+            when (item) {
+                is Incoming.Link -> offerLink(item.url)
+                is Incoming.TorrentFile -> offerTorrent(ctx, item.uri)
+                is Incoming.Page -> return
+            }
+            if (incoming.firstOrNull() === item) incoming = incoming.drop(1)
+            return
+        }
         val job = importing ?: when (item) {
             is Incoming.Link -> add(item.url)
             is Incoming.TorrentFile -> addTorrent(ctx.applicationContext, item.uri)
@@ -100,7 +132,7 @@ class Store(private val scope: CoroutineScope, val toasts: Toasts) {
     }
 
     /** Runs an engine command; shows `done` when it worked and the engine's message when not. */
-    fun act(done: String? = null, then: (suspend (Any?) -> Unit)? = null, block: suspend () -> Any?): Job = scope.launch {
+    fun act(done: String? = null, then: (suspend (Any?) -> Unit)? = null, onError: (String) -> Unit = toasts::error, block: suspend () -> Any?): Job = scope.launch {
         try {
             val result = block()
             if (done != null) toasts.ok(done)
@@ -109,30 +141,52 @@ class Store(private val scope: CoroutineScope, val toasts: Toasts) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            toasts.error(e.message ?: "Something went wrong")
+            onError(e.message?.takeIf { it.isNotBlank() } ?: "Something went wrong")
         }
     }
 
     fun launch(start: CoroutineStart = CoroutineStart.DEFAULT, block: suspend CoroutineScope.() -> Unit) =
         scope.launch(start = start, block = block)
 
+    fun offerLink(
+        source: String, options: DownloadOptions = DownloadOptions(), forceReview: Boolean = false,
+        browser: JSONObject? = null, onAdded: () -> Unit = {},
+    ) {
+        val magnet = source.startsWith("magnet:")
+        val title = if (magnet) "Add torrent" else "New download"
+        offerDownload(DownloadReview(title, source.takeUnless { magnet || browser != null }, options, http = !magnet) { picked, fail, success ->
+            add(source, picked, browser, onError = fail) { success(); onAdded() }
+        }, forceReview)
+    }
+
+    fun offerTorrent(ctx: Context, uri: Uri, options: DownloadOptions = DownloadOptions()) {
+        offerDownload(DownloadReview("Open torrent", null, options) { picked, fail, success ->
+            addTorrent(ctx, uri, picked, success, fail)
+        })
+    }
+
     /** Adds a magnet or link. Torrents arrive paused and open the file picker. */
-    fun add(source: String, networks: List<String> = emptyList(), onAdded: () -> Unit = {}): Job {
+    fun add(source: String, options: DownloadOptions = DownloadOptions(), browser: JSONObject? = null, onError: (String) -> Unit = toasts::error, onAdded: () -> Unit = {}): Job {
         val torrent = source.startsWith("magnet:")
-        return act(if (torrent) null else "Downloading", then = { v ->
+        return act(if (torrent) null else "Downloading", onError = onError, then = { v ->
             if (torrent) chooseFiles((v as JSONObject).optString("id"))
             onAdded()
         }) {
-            Engine.call("add_download", args("source" to source, "networks" to JSONArray(if (torrent) emptyList() else networks), "chooseFiles" to torrent))
+            Engine.call("add_download", args(
+                "source" to source, "networks" to JSONArray(options.networks), "dir" to options.dir,
+                "name" to options.name, "sha256" to options.sha256, "browser" to browser, "chooseFiles" to torrent,
+            ))
         }
     }
 
-    fun addTorrent(ctx: Context, uri: Uri): Job = addTorrent(ctx) { file ->
+    fun addTorrent(ctx: Context, uri: Uri, options: DownloadOptions = DownloadOptions(), onAdded: () -> Unit = {},
+                   onError: (String) -> Unit = toasts::error): Job = addTorrent(ctx, options, onAdded, onError) { file ->
         val input = ctx.contentResolver.openInputStream(uri) ?: throw EngineError("Couldn't open that torrent file")
         copyTorrent(input, file)
     }
 
-    fun addTorrent(ctx: Context, onAdded: () -> Unit = {}, read: (File) -> Unit): Job = act(then = { v ->
+    fun addTorrent(ctx: Context, options: DownloadOptions = DownloadOptions(), onAdded: () -> Unit = {},
+                   onError: (String) -> Unit = toasts::error, read: (File) -> Unit): Job = act(onError = onError, then = { v ->
         chooseFiles((v as JSONObject).optString("id"))
         onAdded()
     }) {
@@ -140,7 +194,8 @@ class Store(private val scope: CoroutineScope, val toasts: Toasts) {
             val file = File.createTempFile("opened-", ".torrent", ctx.cacheDir)
             try {
                 read(file)
-                Engine.callBlocking("add_torrent_path", args("path" to file.absolutePath, "chooseFiles" to true))
+                Engine.callBlocking("add_torrent_path", args("path" to file.absolutePath, "dir" to options.dir,
+                    "networks" to JSONArray(options.networks), "chooseFiles" to true))
             } finally {
                 file.delete()
             }

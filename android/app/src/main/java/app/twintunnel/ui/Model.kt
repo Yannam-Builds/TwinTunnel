@@ -37,6 +37,8 @@ data class Sample(val down: Map<String, Long>)
 data class Settings(
     val listen: String, val allowDirect: Boolean, val downloadDir: String, val systemWide: Boolean,
     val downloadFree: Long? = null,
+    val askDownloadFolder: Boolean = false,
+    val organizeDownloads: Boolean = false,
     val torrentDownLimit: Long, val torrentUpLimit: Long, val maxActiveTorrents: Int, val seedRatio: Double?,
     val maxActiveHttp: Int, val schedule: Window, val slowMode: Boolean, val slowLimit: Long, val protectRealtime: Boolean,
 )
@@ -47,6 +49,7 @@ data class Download(
     val perLink: Map<String, Long>, val ranges: Boolean, val upRate: Long, val uploaded: Long, val ratio: Double,
     val downLimit: Long, val upLimit: Long, val ratioLimit: Double?, val queuePos: Long?, val hold: String? = null,
     val wait: String?, val retryIn: Long?, val attempts: Int, val needsLink: Boolean, val sha256: String?,
+    val networks: List<String> = emptyList(),
 ) {
     val torrent get() = kind == "torrent"
 }
@@ -77,18 +80,29 @@ private fun JSONObject?.longs(): Map<String, Long> =
 
 fun hex(s: String): Color = runCatching { Color(android.graphics.Color.parseColor(s)) }.getOrDefault(C.faint)
 
+// A saved VPN still protects automatic traffic when paused (Engine::direct_allowed).
+// In that case the engine deliberately skips direct probes, leaving a stale probe state.
+internal fun displayLinkState(state: String, enabled: Boolean, vpn: Boolean, vpnOnly: Boolean): String =
+    if (vpnOnly && enabled && !vpn && (state == "connecting" || state == "up" || state == "no_internet"))
+        "vpn_required"
+    else state
+
 fun parseState(o: JSONObject): State {
     val s = o.getJSONObject("settings")
     val sys = o.optJSONObject("system")
+    val links = o.optJSONArray("links")
+    val vpnOnly = !s.optBoolean("allowDirect") && links != null &&
+        (0 until links.length()).any { links.getJSONObject(it).optBoolean("vpn") }
     return State(
-        links = o.optJSONArray("links").map { l ->
+        links = links.map { l ->
             val st = l.optJSONObject("state")
             Link(
                 id = l.optString("id"), name = l.optString("name"), adapter = l.optString("adapter"),
                 adapterKind = l.str("adapterKind"), adapterIp = l.str("adapterIp"), vpn = l.optBoolean("vpn"),
                 provider = l.optString("provider"), color = hex(l.optString("color")), colorHex = l.optString("color"),
                 weight = l.optDouble("weight", 1.0), enabled = l.optBoolean("enabled"),
-                state = st?.optString("kind") ?: "error", detail = st?.str("detail"), usable = l.optBoolean("usable"),
+                state = displayLinkState(st?.optString("kind") ?: "error", l.optBoolean("enabled"), l.optBoolean("vpn"), vpnOnly),
+                detail = st?.str("detail"), usable = l.optBoolean("usable"),
                 active = l.optLong("active"), total = l.optLong("total"), down = l.optLong("down"), up = l.optLong("up"),
                 downTotal = l.optLong("downTotal"), endpoint = l.str("endpoint"), handshakeAgeSec = l.long("handshakeAgeSec"),
                 backup = l.optString("priority") == "backup", downMbps = l.dbl("downMbps"), upMbps = l.dbl("upMbps"),
@@ -108,6 +122,7 @@ fun parseState(o: JSONObject): State {
         settings = Settings(
             listen = s.optString("listen"), allowDirect = s.optBoolean("allowDirect"), downloadDir = s.optString("downloadDir"),
             downloadFree = if (s.isNull("downloadFree") || !s.has("downloadFree")) null else s.optLong("downloadFree"),
+            askDownloadFolder = s.optBoolean("askDownloadFolder"), organizeDownloads = s.optBoolean("organizeDownloads"),
             systemWide = s.optBoolean("systemWide"), torrentDownLimit = s.optLong("torrentDownLimit"),
             torrentUpLimit = s.optLong("torrentUpLimit"), maxActiveTorrents = s.optInt("maxActiveTorrents", 3),
             seedRatio = s.dbl("seedRatio"),
@@ -136,6 +151,7 @@ fun parseState(o: JSONObject): State {
                 upLimit = d.optLong("up_limit"), ratioLimit = d.dbl("ratio_limit"), queuePos = d.long("queue_pos"),
                 hold = d.str("hold"), wait = d.str("wait"), retryIn = d.long("retry_in"), attempts = d.optInt("attempts"),
                 needsLink = d.optBoolean("needs_link"), sha256 = d.str("sha256"),
+                networks = d.optJSONArray("networks")?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty(),
             )
         },
         backupInUse = o.optBoolean("backupInUse"),

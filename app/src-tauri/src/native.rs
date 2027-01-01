@@ -683,12 +683,12 @@ fn apply_update(state: &mut Value, update: Update) {
         "import_indexers_file" => match result {
             Ok(data) => {
                 state["search"]["settings"] = data["settings"].clone();
-                state["notice"] = json!(format!("Added {} providers. Edit them to enter your API keys.", data["added"].as_u64().unwrap_or(0)));
+                state["notice"] = json!(format!("Added {} providers. Review them before enabling.", data["added"].as_u64().unwrap_or(0)));
             }
             Err(error) => state["notice"] = json!(error),
         },
         "export_indexers_file" => {
-            state["notice"] = json!(result.map(|_| "Provider ZIP exported without API keys.".into())
+            state["notice"] = json!(result.map(|_| "Provider definitions exported without API keys.".into())
                 .unwrap_or_else(|error| error));
         }
         "export_bookmarks" => {
@@ -1114,7 +1114,7 @@ async fn execute(app: &AppHandle, command: &str, args: &Value) -> Reply {
             let export = command == "export_indexers_file";
             let core = core.0.clone();
             tokio::task::spawn_blocking(move || core.provider_zip_file(&path, export))
-                .await.map_err(|_| "Could not open the provider ZIP.".to_owned())?
+                .await.map_err(|_| "Could not open the provider file.".to_owned())?
                 .map_err(|error| error.to_string())
         }
         "export_bookmarks" => {

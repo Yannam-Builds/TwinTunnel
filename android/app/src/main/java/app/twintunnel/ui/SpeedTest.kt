@@ -1,5 +1,6 @@
 package app.twintunnel.ui
 
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -76,7 +77,8 @@ private fun mbps(bytesPerSec: Long): String {
 fun SpeedTestCard(store: Store, s: State) {
     var st by remember { mutableStateOf<StStatus?>(null) }
     var poll by remember { mutableStateOf(0) }
-    LaunchedEffect(poll) {
+    LaunchedEffect(poll, store.visible) {
+        if (!store.visible) return@LaunchedEffect
         while (true) {
             val r = runCatching { parse(Engine.call("speedtest_status") as JSONObject) }.getOrNull() ?: break
             st = r
@@ -147,7 +149,9 @@ fun SpeedTestCard(store: Store, s: State) {
                 }
             }
         }
-        if (t != null && t.samples.size >= 2) Box(Modifier.padding(top = 12.dp)) { Sparkline(t.samples) }
+        if (t != null && t.samples.size >= 2) Box(Modifier.padding(top = 12.dp)) {
+            androidx.compose.runtime.key(t.phase) { Sparkline(t.samples) }
+        }
         else Spacer(Modifier.height(14.dp))
 
         if (t != null && t.links.isNotEmpty()) Column(Modifier.padding(horizontal = 18.dp).padding(bottom = 16.dp)) {
@@ -222,13 +226,27 @@ private fun Metric(label: String, value: String, unit: String, tip: String, icon
 /** The combined speed through the current phase. */
 @Composable
 private fun Sparkline(samples: List<Long>) {
-    Canvas(Modifier.fillMaxWidth().height(90.dp).background(androidx.compose.ui.graphics.Color.Transparent)) {
-        val n = 32 // 8 s of 250 ms samples
-        val max = (samples.maxOrNull() ?: 1L).coerceAtLeast(1L) * 1.15f
-        val dx = size.width / (n - 1)
-        val pts = samples.takeLast(n).mapIndexed { i, v -> Offset(i * dx, size.height - v / max * (size.height - 4.dp.toPx())) }
-        val line = Path().apply { pts.forEachIndexed { i, p -> if (i == 0) moveTo(p.x, p.y) else lineTo(p.x, p.y) } }
-        val area = Path().apply { addPath(line); lineTo(pts.last().x, size.height); lineTo(0f, size.height); close() }
+    val count = 32 // 8 seconds of 250 ms samples
+    val values = remember(samples) { samples.takeLast(count) }
+    val rightEdge = animateFloatAsState(values.lastIndex.toFloat(), tween(230, easing = LinearEasing), label = "Speed trace")
+    val scale = animateFloatAsState((values.maxOrNull() ?: 1L).coerceAtLeast(1L) * 1.15f, tween(230), label = "Speed scale")
+    Canvas(Modifier.fillMaxWidth().height(90.dp)) {
+        val dx = size.width / (count - 1)
+        fun y(value: Float) = size.height - (value / scale.value).coerceIn(0f, 1f) * (size.height - 4.dp.toPx())
+        for (tick in 1..3) {
+            val row = size.height * tick / 4
+            drawLine(C.line, Offset(0f, row), Offset(size.width, row))
+        }
+        val edge = rightEdge.value.coerceIn(0f, values.lastIndex.toFloat())
+        val at = edge.toInt()
+        val left = values[at].toFloat()
+        val right = values.getOrElse(at + 1) { values[at] }.toFloat()
+        val line = Path().apply {
+            moveTo(0f, y(values.first().toFloat()))
+            for (i in 1..at) lineTo(i * dx, y(values[i].toFloat()))
+            lineTo(edge * dx, y(left + (right - left) * (edge - at)))
+        }
+        val area = Path().apply { addPath(line); lineTo(edge * dx, size.height); lineTo(0f, size.height); close() }
         drawPath(area, Brush.verticalGradient(listOf(C.fg.copy(alpha = 0.22f), C.fg.copy(alpha = 0.01f))))
         drawPath(line, C.fg.copy(alpha = 0.85f), style = Stroke(1.5.dp.toPx()))
     }

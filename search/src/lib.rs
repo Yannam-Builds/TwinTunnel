@@ -7,6 +7,7 @@ use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use url::{Origin, Url};
 
+pub mod catalog;
 pub mod doh;
 pub mod torznab;
 mod util;
@@ -162,6 +163,7 @@ pub const REQUEST_DEADLINE: Duration = Duration::from_secs(20);
 pub struct Plan<'a> {
     pub category: Category,
     /// Built-in provider ids that are on.
+    pub catalog: &'a [catalog::Site],
     pub enabled: &'a [String],
     /// Safe mode: adult providers and adult results are left out.
     pub safe: bool,
@@ -192,7 +194,18 @@ pub async fn search(client: &reqwest::Client, query: &str, plan: &Plan<'_>) -> O
         let r = tokio::time::timeout(plan.per_provider, torznab::search(plan.indexer_tunnel, plan.local, ix, query, cat)).await.unwrap_or_else(|_| Err(anyhow!("timed out")));
         (ix.name.clone(), format!("torznab:{}", ix.id), r)
     });
-    let b = join_all(own).await;
+    use futures_util::{stream, StreamExt};
+    let sites = plan.catalog.iter().filter(|s| plan.enabled.contains(&s.key())
+        && !(plan.safe && s.category() == Category::Porn)
+        && (cat == Category::All || cat == s.category() || s.category() == Category::All && cat != Category::Porn));
+    let jobs: Vec<_> = sites.map(|site| async move {
+        let r = tokio::time::timeout(plan.per_provider, catalog::search(plan.indexer_tunnel, site, query, plan.safe))
+            .await.unwrap_or_else(|_| Err(anyhow!("timed out")));
+        (site.name.clone(), site.key(), r)
+    }).collect();
+    let (mut b, extra) = tokio::join!(join_all(own), stream::iter(jobs).buffer_unordered(4).collect::<Vec<_>>());
+    out.asked.extend(extra.iter().map(|(name,_,_)| name.clone()));
+    b.extend(extra);
     let mut all = Vec::new();
     for (name, id, r) in b {
         match r {

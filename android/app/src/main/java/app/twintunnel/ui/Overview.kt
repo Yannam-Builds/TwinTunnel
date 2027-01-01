@@ -33,7 +33,7 @@ fun Overview(store: Store, s: State, go: (Page) -> Unit) {
     val conns = links.sumOf { it.active }
     val usable = links.count { it.usable }
     PageList {
-        item { Header("Overview", "Each network keeps its own VPN tunnel, and new connections go to whichever one is least busy.") }
+        item { Header("Overview", "New connections use the least busy eligible network. Each VPN has its own tunnel.") }
 
         if (links.size < 2) item {
             Card {
@@ -91,7 +91,7 @@ fun Overview(store: Store, s: State, go: (Page) -> Unit) {
                                 StateDot(l)
                                 Spacer(Modifier.width(10.dp))
                                 Txt(l.name, T.sm, Modifier.weight(1f), maxLines = 1)
-                                Txt(if (l.vpn) l.provider else "No VPN", T.xs, Modifier.padding(horizontal = 8.dp), maxLines = 1)
+                                Txt(if (l.state == "vpn_required") "VPN required" else if (l.vpn) l.provider else "No VPN", T.xs, Modifier.padding(horizontal = 8.dp), maxLines = 1)
                                 Txt(rateStr(l.down), T.num(12.sp, color = C.muted))
                             }
                             Bar(share, l.color, Modifier.padding(top = 7.dp, start = 18.dp))
@@ -183,6 +183,7 @@ fun SpeedChart(history: List<Sample>, links: List<Link>, height: Int = 150) {
 fun stateText(l: Link): String = when (l.state) {
     "paused" -> "Paused: this network carries no traffic until you switch it back on."
     "no_adapter" -> "\"${l.adapter}\" isn't connected. Turn it on in Android's quick settings."
+    "vpn_required" -> "Direct traffic is off. Add a VPN on this connection or allow networks without a VPN."
     "connecting" -> if (l.vpn) "Connecting the VPN tunnel. This usually takes a few seconds." else "Checking the connection…"
     "up" -> if (l.vpn) "Tunnel connected${l.handshakeAgeSec?.let { ", last handshake ${it}s ago" } ?: ""}. Traffic on this network leaves with the VPN's address."
     else "Connected. Traffic on this network uses your real address."
@@ -192,14 +193,14 @@ fun stateText(l: Link): String = when (l.state) {
     else -> "Problem: ${l.detail ?: "unknown"}"
 }
 
-val STATE_LABEL = mapOf("paused" to "Paused", "no_adapter" to "Not connected", "connecting" to "Connecting", "up" to "Connected", "no_internet" to "No internet", "capped" to "Data limit reached", "error" to "Problem")
+val STATE_LABEL = mapOf("vpn_required" to "VPN required", "paused" to "Paused", "no_adapter" to "Not connected", "connecting" to "Connecting", "up" to "Connected", "no_internet" to "No internet", "capped" to "Data limit reached", "error" to "Problem")
 
 @Composable
 fun StateDot(l: Link) {
     Dot(
         when (l.state) {
             "up" -> C.ok
-            "connecting", "no_internet" -> C.amber
+            "connecting", "no_internet", "vpn_required" -> C.amber
             "paused" -> C.faint
             else -> C.bad
         },
