@@ -27,7 +27,7 @@ TwinTunnel sends each new connection over an eligible network and keeps it there
 | **Android** · arm64, Android 10+ | 0.3.2 | [Signed APK](https://github.com/Yannam-Builds/TwinTunnel/releases/download/v0.3.0-beta.1/TwinTunnel-0.3.2-android-arm64.apk) |
 | **Browser extension** · Windows | 1.1.1 | [Chrome or Edge](https://github.com/Yannam-Builds/TwinTunnel/releases/download/v0.3.0-beta.1/twintunnel-extension-chrome-1.1.1.zip) &nbsp;·&nbsp; [Firefox](https://github.com/Yannam-Builds/TwinTunnel/releases/download/v0.3.0-beta.1/twintunnel-extension-firefox-1.1.1.zip) |
 
-**The Windows packages are unsigned.** Windows may show an unknown-publisher warning. Compare your download with [SHA256SUMS.txt](https://github.com/Yannam-Builds/TwinTunnel/releases/download/v0.3.0-beta.1/SHA256SUMS.txt) before opening it. The [older Linux preview](https://github.com/Yannam-Builds/TwinTunnel/releases/tag/v0.1.0) is separate.
+**The Windows packages are unsigned.** Windows may show an unknown-publisher warning. Compare your download with [SHA256SUMS.txt](https://github.com/Yannam-Builds/TwinTunnel/releases/download/v0.3.0-beta.1/SHA256SUMS.txt) before opening it.
 
 [Source for 0.3.2](https://github.com/Yannam-Builds/TwinTunnel/releases/download/v0.3.0-beta.1/TwinTunnel-0.3.2-source.zip) &nbsp; · &nbsp; [Import your search providers](#search-providers)
 
