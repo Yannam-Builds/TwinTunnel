@@ -23,19 +23,19 @@ TwinTunnel sends each new connection over an eligible network and keeps it there
 
 | Platform | Public beta | Package |
 | --- | --- | --- |
-| **Windows** · x64 | 0.3.0 Beta 1 | [Installer](https://github.com/Yannam-Builds/TwinTunnel/releases/download/v0.3.0-beta.1/TwinTunnel-0.3.0-beta.1-windows-x64-setup-unsigned.exe) &nbsp;·&nbsp; [Portable ZIP](https://github.com/Yannam-Builds/TwinTunnel/releases/download/v0.3.0-beta.1/TwinTunnel-0.3.0-beta.1-windows-x64-portable-unsigned.zip) |
-| **Android** · arm64, Android 10+ | 0.3.1 | [Signed APK](https://github.com/Yannam-Builds/TwinTunnel/releases/download/v0.3.0-beta.1/TwinTunnel-0.3.1-android-arm64.apk) |
+| **Windows** · x64 | 0.3.2 | [Installer](https://github.com/Yannam-Builds/TwinTunnel/releases/download/v0.3.0-beta.1/TwinTunnel-0.3.2-windows-x64-setup-unsigned.exe) &nbsp;·&nbsp; [Portable ZIP](https://github.com/Yannam-Builds/TwinTunnel/releases/download/v0.3.0-beta.1/TwinTunnel-0.3.2-windows-x64-portable-unsigned.zip) |
+| **Android** · arm64, Android 10+ | 0.3.2 | [Signed APK](https://github.com/Yannam-Builds/TwinTunnel/releases/download/v0.3.0-beta.1/TwinTunnel-0.3.2-android-arm64.apk) |
 | **Browser extension** · Windows | 1.1.1 | [Chrome or Edge](https://github.com/Yannam-Builds/TwinTunnel/releases/download/v0.3.0-beta.1/twintunnel-extension-chrome-1.1.1.zip) &nbsp;·&nbsp; [Firefox](https://github.com/Yannam-Builds/TwinTunnel/releases/download/v0.3.0-beta.1/twintunnel-extension-firefox-1.1.1.zip) |
 
 **The Windows packages are unsigned.** Windows may show an unknown-publisher warning. Compare your download with [SHA256SUMS.txt](https://github.com/Yannam-Builds/TwinTunnel/releases/download/v0.3.0-beta.1/SHA256SUMS.txt) before opening it. The [older Linux preview](https://github.com/Yannam-Builds/TwinTunnel/releases/tag/v0.1.0) is separate.
 
-> **Building from source?** The 0.3.2 code on `main` adds [provider packs](#search-providers) in JSON and ZIP. The downloads above support Torznab ZIPs only.
+[Source for 0.3.2](https://github.com/Yannam-Builds/TwinTunnel/releases/download/v0.3.0-beta.1/TwinTunnel-0.3.2-source.zip) &nbsp; · &nbsp; [Import your search providers](#search-providers)
 
 ### First download
 
 1. Open **Networks** and add two connections. Give each a WireGuard profile or use Cloudflare WARP. Wait until both show **Connected**.
 2. Open **Downloads**, paste a link and choose **All networks** or select the connections you want. Check the destination and start the transfer.
-3. Watch the colored progress bar. Each color shows one network’s share. If a link joins late, Android 0.3.1 can use it for the remaining parts of a range download.
+3. Watch the colored progress bar. Each color shows one network’s share. If a link joins late, Android can use it for the remaining parts of a range download.
 
 ## Screenshots
 
@@ -85,7 +85,7 @@ Open the extension settings, review sharing permissions, pair with the local app
 
 The public app starts with **no search providers**. Under **Search → Search settings**, add a Torznab endpoint from Jackett, Prowlarr or a compatible service. Each user supplies their own API key. A local endpoint refers to the device running TwinTunnel.
 
-**In the 0.3.2 source build**, choose **Import ZIP or JSON** on Android or Windows. Both formats carry the same definitions. New entries start disabled. Review the destinations before switching them on. Reimporting the same pack keeps your choices. Use **Export ZIP** or **Export JSON** to move definitions between devices. The export excludes API keys, history and enabled settings. It includes feed addresses, which can reveal private hostnames.
+Choose **Import ZIP or JSON** on Android or Windows. Both formats carry the same definitions. New entries start disabled. Review the destinations before switching them on. Reimporting the same pack keeps your choices. Use **Export ZIP** or **Export JSON** to move definitions between devices. The export excludes API keys, history and enabled settings. It includes feed addresses, which can reveal private hostnames.
 
 <details>
 <summary><strong>Provider file format</strong> · Torznab and catalog compatibility</summary>
