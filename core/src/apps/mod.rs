@@ -342,7 +342,10 @@ mod tests {
 
     #[test]
     fn explicit_folder_rules_respect_boundaries_precedence_and_disabling() {
-        let dir = std::env::temp_dir().join(format!("tt-app-scope-{}", uuid::Uuid::new_v4()));
+        // Windows runners can expose TEMP as an 8.3 alias. A folder rule requires
+        // the real path, just as the folder picker supplies it.
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        let dir = Path::new(&normal(temp.to_str().unwrap())).join(format!("tt-app-scope-{}", uuid::Uuid::new_v4()));
         let root = dir.join("Product");
         let deep = root.join("Child");
         let sibling = dir.join("Product beta");
