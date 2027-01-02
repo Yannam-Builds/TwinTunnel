@@ -8,7 +8,20 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Yannam-Builds/TwinTunnel/releases/tag/v0.3.0-beta.1"><strong>Download the public beta</strong></a>
+  <a href="https://github.com/Yannam-Builds/TwinTunnel/releases/tag/v0.3.0-beta.1"><img src="https://img.shields.io/badge/download-v0.3.2_beta-ff2e88?style=for-the-badge" alt="Download TwinTunnel v0.3.2 public beta"></a>
+  <a href="https://github.com/Yannam-Builds/TwinTunnel/issues"><img src="https://img.shields.io/badge/report-an_issue-24292f?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Report an issue on GitHub"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Yannam-Builds/TwinTunnel/releases"><img src="https://img.shields.io/github/downloads/Yannam-Builds/TwinTunnel/total?color=ff2e88&amp;label=downloads" alt="Total release downloads"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3C8D72" alt="MIT license"></a>
+  <a href="#download-and-install"><img src="https://img.shields.io/badge/Windows-x64-4d8edb" alt="Windows x64"></a>
+  <a href="#download-and-install"><img src="https://img.shields.io/badge/Android_10%2B-arm64-3C8D72" alt="Android 10+ arm64"></a>
+  <a href="#download-and-install"><img src="https://img.shields.io/badge/Extension-Chrome_%2F_Edge_%2F_Firefox-6c647a" alt="Browser extension for Chrome, Edge and Firefox"></a>
+</p>
+
+<p align="center">
+  <a href="#download-and-install">Setup</a>
   &nbsp; · &nbsp; <a href="#screenshots">Screenshots</a>
   &nbsp; · &nbsp; <a href="#features">Features</a>
   &nbsp; · &nbsp; <a href="#security-and-privacy">Security</a>
